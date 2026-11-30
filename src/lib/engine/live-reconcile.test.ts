@@ -310,5 +310,68 @@ describe("live position reconciliation & SL/TP recovery", () => {
     assert.equal(classifyVenueExitReason({ side: "short", entry: 100, sl: 103, tp: 94, exitPx: 93.9 }), "tp");
     assert.equal(classifyVenueExitReason({ side: "short", entry: 100, sl: 103, tp: 94, exitPx: 103.1 }), "sl");
   });
+
+  it("canFlattenAtBreakevenProfit blocks lossy/below-fee exits and allows only breakeven+fee+slippage profit", async () => {
+    const { canFlattenAtBreakevenProfit } = await import("./live-reconcile.ts");
+
+    // In loss -> blocked
+    const loss = canFlattenAtBreakevenProfit({
+      side: "long",
+      entry: 100,
+      qty: 10,
+      markPrice: 98.5,
+      openFeeUsd: 0.5,
+      notionalUsd: 1000,
+    });
+    assert.equal(loss.ok, false);
+    assert.ok(loss.estimatedNetUsd < 0);
+
+    // At exact entry (0 gross) -> blocked because open fee + close fee + slippage would realize a loss
+    const exactBe = canFlattenAtBreakevenProfit({
+      side: "long",
+      entry: 100,
+      qty: 10,
+      markPrice: 100,
+      openFeeUsd: 0.5,
+      notionalUsd: 1000,
+    });
+    assert.equal(exactBe.ok, false);
+    assert.ok(exactBe.estimatedNetUsd < 0);
+
+    // Tiny green (+0.05%) -> still blocked when fees + 12bps slippage exceed gross
+    const tinyGreen = canFlattenAtBreakevenProfit({
+      side: "short",
+      entry: 100,
+      qty: 10,
+      markPrice: 99.9,
+      openFeeUsd: 0.5,
+      notionalUsd: 1000,
+    });
+    assert.equal(tinyGreen.ok, false);
+
+    // Cleanly past breakeven (+0.45%) -> covers open fee + close fee + slippage + min profit
+    const ready = canFlattenAtBreakevenProfit({
+      side: "long",
+      entry: 100,
+      qty: 10,
+      markPrice: 100.45,
+      openFeeUsd: 0.5,
+      notionalUsd: 1000,
+    });
+    assert.equal(ready.ok, true);
+    assert.ok(ready.estimatedNetUsd > 0);
+
+    // Blocked when exchange liveUpl says actual net after close fee & slippage is negative/insufficient
+    const liveUplBlocked = canFlattenAtBreakevenProfit({
+      side: "long",
+      entry: 100,
+      qty: 10,
+      markPrice: 100.45,
+      openFeeUsd: 0.5,
+      notionalUsd: 1000,
+      liveUpl: 1.0,
+    });
+    assert.equal(liveUplBlocked.ok, false);
+  });
 });
 

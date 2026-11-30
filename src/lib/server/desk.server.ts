@@ -1090,6 +1090,19 @@ export async function markPositionBeMoved(id: number, newSl: number) {
   }
 }
 
+export async function updatePositionSignalReason(id: number, signalReason: string | null) {
+  const sql = await getSql();
+  try {
+    await sql`
+      update positions
+      set signal_reason = ${signalReason}
+      where id = ${id} and status = 'open'
+    `;
+  } catch {
+    /* signal_reason column may be missing until migrate */
+  }
+}
+
 export async function closePosition(
   id: number,
   exit: number,

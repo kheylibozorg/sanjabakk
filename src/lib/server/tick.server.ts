@@ -75,6 +75,7 @@ import {
 import { selectExcessToClose } from "@/lib/engine/excess-trim";
 import { atr as calcAtr } from "@/lib/engine/math";
 import {
+  canFlattenAtBreakevenProfit,
   classifyVenueExitReason,
   findConflictingOpenPositionIds,
   hasMatchingLiveOpenPosition,
@@ -154,6 +155,7 @@ import {
   updateLimitOrderDistance,
   updatePendingLimitOrderSetup,
   updatePositionEntryAndStops,
+  updatePositionSignalReason,
   upsertWatchLimitOrder,
   markScanProgress,
   type LimitOrderRow,
@@ -591,19 +593,10 @@ async function confirmLiveFill(
     return { ok: false, orderId, message: "live fill not on venue" };
   }
   const why = `live fill missing ${[!last.hasSl && "SL", !last.hasTp && "TP"].filter(Boolean).join("+")}`;
-  try {
-    const closed = await adapter.closePosition(acc, symbol);
-    const flat = closed.ok || closed.message === "flat";
-    if (flat) return { ok: false, orderId, message: `${why} — flattened, no unprotected position left` };
-    return { ok: false, liveOpen: true, orderId, message: `${why} — flatten failed (${closed.message})` };
-  } catch (e) {
-    return {
-      ok: false,
-      liveOpen: true,
-      orderId,
-      message: `${why} — flatten failed (${e instanceof Error ? e.message : "close threw"})`,
-    };
-  }
+  // Never blindly market-flatten right at fill at a guaranteed fee/slippage loss.
+  // Keep the position tracked with ORPHAN_MARK so subsequent ticks repair SL/TP
+  // or flatten only once price reaches breakeven + fees + slippage profit.
+  return { ok: false, liveOpen: true, orderId, message: `${why} — awaiting stop repair or BE+profit exit` };
 }
 
 async function computeRecentAtr(
@@ -1184,15 +1177,13 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
     try {
       const pending = await listOrphanFills();
       for (const o of pending) {
-        try {
-          const res = await adapter.closePosition(acc, venueSymbol(venue, o.symbol));
-          if (res.ok || res.message === "flat") {
-            await dropOrphanFill(o.symbol);
-            continue;
-          }
-        } catch {
-          /* book a desk row so the open-loop retry can flatten */
-        }
+        const vs = venueSymbol(venue, o.symbol);
+        const oSide = o.side === "short" ? ("short" as const) : ("long" as const);
+        await withTimeout(
+          adapter.updateStop(acc, { symbol: vs, side: oSide, sl: o.sl, tp: o.tp, qty: o.qty }),
+          3500,
+        ).catch(() => undefined);
+        let inserted = false;
         try {
           const id = await insertPosition({
             mode: "live",
@@ -1220,9 +1211,37 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
             beOffsetR: o.beOffsetR ?? null,
             maxHoldBars: o.maxHoldBars ?? null,
           });
-          if (id) await dropOrphanFill(o.symbol);
+          if (id) {
+            await dropOrphanFill(o.symbol);
+            inserted = true;
+          }
         } catch {
           /* keep the JSON breadcrumb */
+        }
+        if (!inserted) {
+          try {
+            const px = await withTimeout(fetchVenueLastPrice(venue, o.symbol), 3000);
+            const holdMs = o.at > 0 ? Math.max(0, Date.now() - o.at) : 0;
+            const check = canFlattenAtBreakevenProfit({
+              side: oSide,
+              entry: Number(o.entry),
+              qty: Number(o.qty),
+              markPrice: px,
+              riskUsd: Number(o.risk),
+              openFeeUsd: Number(o.fees),
+              notionalUsd: Number(o.notional),
+              holdMs,
+              closeFeeBps: Math.max(PAPER_TAKER_BPS, FEE_BPS),
+            });
+            if (check.ok) {
+              const res = await adapter.closePosition(acc, vs);
+              if (res.ok || res.message === "flat") {
+                await dropOrphanFill(o.symbol);
+              }
+            }
+          } catch {
+            /* retry next tick */
+          }
         }
       }
     } catch {
@@ -1292,30 +1311,49 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
           protCheck = { onVenue: true, hasSl: false, hasTp: false, unknown: true };
         }
       }
-      if (!protCheck.unknown && protCheck.onVenue && (!protCheck.hasSl || !protCheck.hasTp)) {
+      if (!protCheck.unknown && protCheck.onVenue && protCheck.hasSl && protCheck.hasTp) {
+        const cleanedReason = String(pos.signal_reason ?? "")
+          .replace(new RegExp(`\\s*·?\\s*${ORPHAN_MARK}`, "g"), "")
+          .replace(/^\s*·\s*|\s*·\s*$/g, "")
+          .trim();
+        await updatePositionSignalReason(pos.id, cleanedReason || null).catch(() => undefined);
+      } else if (!protCheck.unknown && protCheck.onVenue && (!protCheck.hasSl || !protCheck.hasTp)) {
         try {
-          const res = await adapter.closePosition(acc, vs);
-          if (res.ok || res.message === "flat") {
-            let exitPx = Number(pos.entry);
-            try {
-              const last = await fetchVenueLastPrice(venue, pos.symbol);
-              if (Number.isFinite(last)) exitPx = last;
-            } catch {
-              /* keep entry */
+          const px = await withTimeout(fetchVenueLastPrice(venue, pos.symbol), 3000);
+          const vHit = venueBook?.find(
+            (vp) => vp.qty > 0 && vp.side === side && (sameCoin(vp.symbol, pos.symbol) || sameCoin(vp.symbol, vs)),
+          );
+          const openTs = toEpochMs(pos.opened_at);
+          const holdMs = openTs > 0 ? Math.max(0, Date.now() - openTs) : 0;
+          const beCheck = canFlattenAtBreakevenProfit({
+            side,
+            entry: vHit && vHit.entry > 0 ? vHit.entry : Number(pos.entry),
+            qty: vHit && vHit.qty > 0 ? vHit.qty : Number(pos.qty),
+            markPrice: px,
+            riskUsd: Number(pos.risk_usd),
+            openFeeUsd: Number(pos.fees_usd),
+            notionalUsd: Number(pos.notional_usd),
+            atr: pos.atr_at_entry ?? null,
+            holdMs,
+            closeFeeBps: Math.max(PAPER_TAKER_BPS, FEE_BPS),
+            liveUpl: vHit?.upl ?? null,
+          });
+          if (beCheck.ok) {
+            const res = await adapter.closePosition(acc, vs);
+            if (res.ok || res.message === "flat") {
+              const resolved = await resolveLiveExit(adapter, acc, venue, pos, px);
+              await closePosition(pos.id, resolved.exit, "flatten retry", resolved.pnl, resolved.pnlR, {
+                holdMs,
+                beMoved: false,
+                feesUsd: resolved.fees,
+              });
+              closed += 1;
+              liveClosedInLoop += 1;
+              continue;
             }
-            const resolved = await resolveLiveExit(adapter, acc, venue, pos, exitPx);
-            const holdMs = Math.max(0, Date.now() - new Date(pos.opened_at).getTime());
-            await closePosition(pos.id, resolved.exit, "flatten retry", resolved.pnl, resolved.pnlR, {
-              holdMs,
-              beMoved: false,
-              feesUsd: resolved.fees,
-            });
-            closed += 1;
-            liveClosedInLoop += 1;
-            continue;
           }
         } catch {
-          /* still walk SL/TP below; retry flatten next tick */
+          /* never close at a loss if mark price read fails; retry next tick */
         }
       }
     }

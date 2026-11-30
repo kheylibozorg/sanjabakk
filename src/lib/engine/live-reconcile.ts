@@ -1,4 +1,12 @@
-import { origStopPx, rebaseStopsFromFill } from "./paper";
+import {
+  PAPER_TAKER_BPS,
+  applyPaperSlippage,
+  estimatePaperFundingUsd,
+  netClosePnl,
+  origStopPx,
+  paperSlippageBps,
+  rebaseStopsFromFill,
+} from "./paper";
 import { isValidLimitGeometry } from "./limit-queue";
 import { coinOf } from "../exchanges/meta";
 
@@ -544,4 +552,81 @@ export function classifyVenueExitReason(input: {
   }
 
   return "venue";
+}
+
+/**
+ * Guards emergency flatten / flatten-retry exits so an open position is NEVER
+ * market-closed at a loss: waits until live price (and exchange UPL when present)
+ * covers entry fee, taker close fee, slippage/spread buffer, funding, plus a small net profit.
+ */
+export function canFlattenAtBreakevenProfit(input: {
+  side: VenueSide;
+  entry: number;
+  qty: number;
+  markPrice: number;
+  riskUsd?: number | null;
+  openFeeUsd?: number | null;
+  notionalUsd?: number | null;
+  atr?: number | null;
+  holdMs?: number;
+  closeFeeBps?: number;
+  slippageBps?: number;
+  minNetProfitUsd?: number;
+  liveUpl?: number | null;
+}): { ok: boolean; estimatedNetUsd: number } {
+  const { side, entry, qty, markPrice } = input;
+  if (!(entry > 0) || !(qty > 0) || !Number.isFinite(markPrice) || markPrice <= 0) {
+    return { ok: false, estimatedNetUsd: 0 };
+  }
+  const openFee = Math.abs(Number(input.openFeeUsd) || 0);
+  const riskUsd = Math.max(0, Number(input.riskUsd) || 0);
+  const notional = Number(input.notionalUsd) || entry * qty;
+  const closeFeeBps = input.closeFeeBps ?? PAPER_TAKER_BPS;
+  const slipBps =
+    input.slippageBps ??
+    Math.max(
+      12,
+      paperSlippageBps({
+        entry: markPrice,
+        atr: input.atr ?? undefined,
+        kind: "sl_exit",
+      }),
+    );
+  const holdMs = Math.max(0, Number(input.holdMs) || 0);
+  const fundingUsd = estimatePaperFundingUsd(notional, holdMs);
+  const effectiveExit = applyPaperSlippage(markPrice, side, "close", slipBps);
+
+  const rawSettled = netClosePnl({
+    side,
+    entry,
+    exit: markPrice,
+    qty,
+    riskUsd,
+    openFee,
+    closeFeeBps,
+    fundingUsd,
+  });
+  const netAfterSlip = netClosePnl({
+    side,
+    entry,
+    exit: effectiveExit,
+    qty,
+    riskUsd,
+    openFee,
+    closeFeeBps,
+    fundingUsd,
+  });
+  const minNetProfitUsd = input.minNetProfitUsd ?? Math.max(0.1, notional * 0.0005);
+
+  if (input.liveUpl != null && Number.isFinite(input.liveUpl)) {
+    const estCloseFee = (Math.abs(markPrice * qty) * closeFeeBps) / 10_000;
+    const estSlipCost = (Math.abs(markPrice * qty) * slipBps) / 10_000;
+    const liveNet = input.liveUpl - openFee - estCloseFee - estSlipCost - fundingUsd;
+    if (liveNet < minNetProfitUsd) {
+      return { ok: false, estimatedNetUsd: liveNet };
+    }
+  }
+
+  const ok = rawSettled.pnl > 0 && netAfterSlip.pnl >= minNetProfitUsd;
+  return { ok, estimatedNetUsd: netAfterSlip.pnl };
 }
