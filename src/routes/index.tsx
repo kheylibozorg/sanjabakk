@@ -7,7 +7,7 @@ import { Kpi, LimitOrdersTable, PositionsTable, SignalsTable } from "@/component
 import { LevSizeEditor } from "@/components/desk/lev-size-editor";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/field";
-import { cancelQueuedLimitOrder, getDesk, saveDeskSettings, tickNow } from "@/lib/server/functions";
+import { cancelQueuedLimitOrder, closeOpenPosition, getDesk, saveDeskSettings, tickNow } from "@/lib/server/functions";
 import { useCronWatchdog, useLiveDesk } from "@/lib/use-live-desk";
 import { useLocale } from "@/lib/locale";
 import { fmtPct, fmtR, fmtUsd, millionsToUsd, usdToMillions } from "@/lib/utils";
@@ -50,6 +50,7 @@ function Home() {
   const [autoTrimExcess, setAutoTrimExcess] = useState<boolean>(s.autoTrimExcess ?? false);
   const [queueFilter, setQueueFilter] = useState<"all" | "pending" | "watch">("all");
   const [cancellingLimitId, setCancellingLimitId] = useState<number | null>(null);
+  const [closingPosId, setClosingPosId] = useState<number | null>(null);
   const [savedOk, setSavedOk] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
@@ -137,6 +138,19 @@ function Home() {
       setErrMsg(e instanceof Error ? e.message : "cancel failed");
     } finally {
       setCancellingLimitId(null);
+    }
+  }
+
+  async function closeOpenPos(id: number) {
+    setClosingPosId(id);
+    setErrMsg(null);
+    try {
+      await closeOpenPosition({ data: { id } });
+      await router.invalidate({ sync: true });
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : "close failed");
+    } finally {
+      setClosingPosId(null);
     }
   }
 
@@ -899,7 +913,13 @@ function Home() {
               ? "ستون TP هدف نهایی هر موتور است (TP1، BE و Time-Stop بومی هر موتور روی مسیر ۵دقیقه و سفارش‌های محافظ صرافی اعمال می‌شوند)."
               : "The TP column is each engine's final target (native TP1 partial closes, BE moves, and Time-Stops execute on the 5m path and venue protective orders)."}
           </p>
-          <PositionsTable rows={data.open} empty={t.noPositions} />
+          <PositionsTable
+            rows={data.open}
+            empty={t.noPositions}
+            onClose={closeOpenPos}
+            closingId={closingPosId}
+            unlocked={unlocked}
+          />
         </section>
 
         <section className="rounded-lg border border-border bg-surface p-4 shadow-panel">

@@ -17,7 +17,7 @@ import {
   type JournalTrade,
 } from "@/lib/engine/journal";
 import { indicatorLabel } from "@/lib/engine/types";
-import { getJournal, resetDeskJournal, saveDeskTradeNote, seedDeskJournal } from "@/lib/server/functions";
+import { closeOpenPosition, getJournal, resetDeskJournal, saveDeskTradeNote, seedDeskJournal } from "@/lib/server/functions";
 import { useLiveDesk } from "@/lib/use-live-desk";
 import { useLocale } from "@/lib/locale";
 import {
@@ -52,6 +52,7 @@ function reasonLabel(reason: string, fa: boolean) {
   if (reason === "time") return fa ? "خروج زمانی" : "Time stop";
   if (reason === "venue") return fa ? "صرافی" : "Venue";
   if (reason === "excess trim") return fa ? "بستن مازاد" : "Excess trim";
+  if (reason === "manual") return fa ? "بستن دستی" : "Manual";
   return reason || "—";
 }
 
@@ -77,6 +78,7 @@ function Page() {
   const [pickedId, setPickedId] = useState<number | null>(null);
   const [confirm, setConfirm] = useState<null | "closed" | "paper">(null);
   const [busy, setBusy] = useState(false);
+  const [closingPosId, setClosingPosId] = useState<number | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   const closed = data.closed as JournalTrade[];
@@ -131,6 +133,19 @@ function Page() {
       setMsg(e instanceof Error ? e.message : "seed failed");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function closeOpenPos(id: number) {
+    setClosingPosId(id);
+    setMsg(null);
+    try {
+      await closeOpenPosition({ data: { id } });
+      await router.invalidate({ sync: true });
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "close failed");
+    } finally {
+      setClosingPosId(null);
     }
   }
 
@@ -389,7 +404,15 @@ function Page() {
 
             <section className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface p-4 shadow-panel">
               <h2 className="mb-3 text-sm font-medium">{t.openNow}</h2>
-              <PositionsTable rows={open} empty={t.noPositions} onPick={setPickedId} pickedId={picked?.id} />
+              <PositionsTable
+                rows={open}
+                empty={t.noPositions}
+                onPick={setPickedId}
+                pickedId={picked?.id}
+                onClose={closeOpenPos}
+                closingId={closingPosId}
+                unlocked={unlocked}
+              />
             </section>
 
             <div className="grid min-w-0 gap-4 lg:grid-cols-5">

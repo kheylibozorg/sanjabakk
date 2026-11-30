@@ -36,7 +36,7 @@ import { bookVenue, getAdapter, venueSymbol } from "@/lib/exchanges/registry";
 import { normalizeLeverageRange } from "@/lib/exchanges/lev-cap";
 import { stringifyLevSizeTiers } from "@/lib/engine/lev-size";
 import { isTelegramChatId, isTelegramToken, parseTelegramVenues, stringifyTelegramVenues } from "@/lib/telegram";
-import { accountFrom, clearUniverseCache, hasLiveKeys, overlayLiveSnapshot, refreshUniverse, runTick } from "./tick.server";
+import { accountFrom, clearUniverseCache, hasLiveKeys, manualClosePosition, overlayLiveSnapshot, refreshUniverse, runTick } from "./tick.server";
 import { sendTelegramTest } from "./telegram.server";
 
 export const getDesk = createServerFn({ method: "GET" }).handler(async () => {
@@ -136,6 +136,13 @@ export const cancelQueuedLimitOrder = createServerFn({ method: "POST" })
     }
     await cancelLimitOrder(order.id, "operator cancelled");
     return { ok: true as const, cancelled: true as const };
+  });
+
+export const closeOpenPosition = createServerFn({ method: "POST" })
+  .validator(z.object({ id: z.number().int().positive() }))
+  .handler(async ({ data }) => {
+    await requireOperator();
+    return manualClosePosition(data.id);
   });
 
 export const tickNow = createServerFn({ method: "POST" })

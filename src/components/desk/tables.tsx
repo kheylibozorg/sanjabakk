@@ -32,6 +32,9 @@ export function PositionsTable({
   empty,
   onPick,
   pickedId,
+  onClose,
+  closingId,
+  unlocked = true,
 }: {
   rows: Array<{
     id: number;
@@ -54,8 +57,11 @@ export function PositionsTable({
   empty: string;
   onPick?: (id: number) => void;
   pickedId?: number | null;
+  onClose?: (id: number) => void;
+  closingId?: number | null;
+  unlocked?: boolean;
 }) {
-  const { locale } = useLocale();
+  const { t, locale } = useLocale();
   return (
     <div className="min-w-0 overflow-x-auto">
       <table className="w-full min-w-[640px] text-start text-sm">
@@ -73,12 +79,13 @@ export function PositionsTable({
             <th className="px-3 py-2 font-medium">{locale === "fa" ? "سود خالص" : "Net $"}</th>
             <th className="px-3 py-2 font-medium">{locale === "fa" ? "خروج" : "Out"}</th>
             <th className="px-3 py-2 font-medium">When</th>
+            {onClose ? <th className="px-3 py-2 font-medium"></th> : null}
           </tr>
         </thead>
         <tbody className="font-mono tabular">
           {!rows.length ? (
             <tr>
-              <td colSpan={12} className="px-3 py-8 text-sm text-muted">
+              <td colSpan={onClose ? 13 : 12} className="px-3 py-8 text-sm text-muted">
                 {empty}
               </td>
             </tr>
@@ -136,14 +143,34 @@ export function PositionsTable({
                         ? locale === "fa"
                           ? "بستن مازاد"
                           : "excess trim"
-                        : r.exit_reason === "time"
-                          ? locale === "fa"
-                            ? "خروج زمانی"
-                            : "time"
-                          : r.exit_reason || "—"
+                        : r.exit_reason === "manual"
+                          ? t.reasonManual
+                          : r.exit_reason === "time"
+                            ? locale === "fa"
+                              ? "خروج زمانی"
+                              : "time"
+                            : r.exit_reason || "—"
                       : "—"}
                   </td>
                   <td className="px-3 py-2.5 text-subtle">{timeAgo(r.opened_at, locale)}</td>
+                  {onClose ? (
+                    <td className="px-3 py-2.5 text-end">
+                      {r.status === "open" ? (
+                        <button
+                          type="button"
+                          disabled={!unlocked || closingId === r.id}
+                          aria-label={`${t.closePosition} ${r.symbol.replace("USDT", "")}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onClose(r.id);
+                          }}
+                          className="rounded-sm border border-short/40 px-2 py-1 text-xs text-short hover:border-short hover:bg-short/10 disabled:opacity-40"
+                        >
+                          {closingId === r.id ? t.closingPosition : t.closePosition}
+                        </button>
+                      ) : null}
+                    </td>
+                  ) : null}
                 </tr>
               );
             })

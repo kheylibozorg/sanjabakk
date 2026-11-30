@@ -606,6 +606,19 @@ export async function listOpenPositions() {
   }));
 }
 
+export async function getPositionById(id: number): Promise<PositionRow | null> {
+  const sql = await getSql();
+  const rows = await sql<PositionRow & { size?: number }>`
+    select * from positions where id = ${id} limit 1
+  `;
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    ...r,
+    qty: Number(r.qty ?? r.size ?? 0),
+  };
+}
+
 export async function listBarFills(sinceBarTime: number) {
   const sql = await getSql();
   try {

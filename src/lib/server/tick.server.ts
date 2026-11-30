@@ -120,6 +120,7 @@ import {
   closePosition,
   demoteLimitOrderToWatch,
   dropOrphanFill,
+  getPositionById,
   getSettings,
   hasLimitOrderForBar,
   heartbeatTickLock,
@@ -162,13 +163,68 @@ import {
 import { notifySignalsTelegram } from "./telegram.server";
 import type { TelegramSignal } from "@/lib/telegram";
 
-const SCAN_BARS = 499;
+const SCAN_BARS = 800;
 const HTF_SCAN_BARS = 320;
 const MIN_BARS = WARMUP + 12;
 const SCAN_CONCURRENCY = 4;
 const MAX_BATCH = 250;
 const UNIVERSE_TTL_MS = 30 * 60_000;
 const LOCK_HEARTBEAT_MS = 5_000;
+
+function toEpochMs(raw: unknown): number {
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
+  if (typeof raw === "string") {
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  return 0;
+}
+
+/**
+ * Fixed-bar limit engines whose Pine state machines stay armed until SL-engulfed,
+ * TP-without-RTP (when cancelOnTp/frontRunR applies), fill, or TTL expiry —
+ * they must never be cancelled mid-flight with "pattern failed" due to transient
+ * HTF/bar diffs or internal simulated fills.
+ */
+function isFixedBarLimitEngine(indicator: string): boolean {
+  return (
+    indicator === "TREX1" ||
+    indicator === "TREX12" ||
+    indicator === "APEX1" ||
+    indicator === "APEX15" ||
+    indicator === "APEX2" ||
+    indicator === "KETEX" ||
+    indicator === "SHETEX"
+  );
+}
+
+function hasRequiredHtfBars(
+  indicator: string,
+  tf: Timeframe,
+  barsMap: Map<string, ReturnType<typeof onlyClosedBars>>,
+  symbol: string,
+): boolean {
+  if (indicator === "HALC") return true;
+  if (indicator === "HORI") {
+    return (
+      (barsMap.get(`${symbol}|${HTF_OF[tf]}`)?.length ?? 0) > 20 &&
+      (barsMap.get(`${symbol}|4h`)?.length ?? 0) > 10
+    );
+  }
+  if (indicator === "HAEG" || indicator === "HVES") {
+    const hasHtf = (barsMap.get(`${symbol}|${HTF_OF[tf]}`)?.length ?? 0) > 20;
+    if (!hasHtf) return false;
+    if (tf === "5m" || tf === "15m") {
+      return (barsMap.get(`${symbol}|${HTF2_OF[tf]}`)?.length ?? 0) > 10;
+    }
+    return true;
+  }
+  return true;
+}
 
 function buildHtfMapFromGetter(symbol: string, getter: (sym: string, ktf: KlineTf) => Bar[]): HtfMap {
   const map: HtfMap = {};
@@ -1460,6 +1516,24 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       const why = walked.hit?.liquidated ? "liq" : reason;
       const paperExit = walked.hit!.exit;
       if (live && adapter && pos.mode === "live") {
+        const vs = venueSymbol(venue, pos.symbol);
+        // Live positions carry native SL/TP protective orders on the exchange.
+        // Never market-close on a 5m chart wick for "sl" or "tp" when the venue protection order is active;
+        // let the exchange fill its native SL/TP order cleanly (Time-Stop & liquidation still execute).
+        if (!walked.hit?.liquidated && (reason === "sl" || reason === "tp")) {
+          try {
+            const prot = await withTimeout(
+              adapter.fetchProtection(acc, { symbol: vs, sl: syncedSl, tp: tpNow }),
+              3000,
+            );
+            const nativeOrderAlive =
+              !prot.unknown && prot.onVenue && (reason === "sl" ? prot.hasSl : prot.hasTp);
+            if (nativeOrderAlive) continue;
+            if (!prot.unknown && !prot.onVenue) continue;
+          } catch {
+            continue;
+          }
+        }
         let last = paperExit;
         try {
           const px = await fetchVenueLastPrice(venue, pos.symbol);
@@ -1468,9 +1542,9 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
           /* if the last price is unread, do not market-flatten at a guess */
           continue;
         }
-        if (reason !== "time" && liveFillReverted({ entry, exit: paperExit, last })) continue;
+        if (reason !== "time" && !walked.hit?.liquidated && liveFillReverted({ entry, exit: paperExit, last })) continue;
         try {
-          const res = await adapter.closePosition(acc, venueSymbol(venue, pos.symbol));
+          const res = await adapter.closePosition(acc, vs);
           if (!res.ok) continue;
         } catch {
           continue;
@@ -1676,16 +1750,29 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   const maxPos = clampMaxPositions(settings.max_positions);
   const autoTrimExcess = Boolean(Number(settings.auto_trim_excess));
   if (autoTrimExcess && stillOpen.length > maxPos) {
+    const liveUplById: Record<number, number> = {};
     const trimEligible = stillOpen.filter((p) => {
       if (live && adapter) {
-        return p.mode === "live" && (!p.venue || p.venue === "paper" || bookVenue(p.venue) === venue);
+        if (p.mode !== "live") return false;
+        if (p.venue && p.venue !== "paper" && bookVenue(p.venue) !== venue) return false;
+        if (liveBookReady && venueBook) {
+          const vs = venueSymbol(venue, p.symbol);
+          const vHit = venueBook.find(
+            (vp) => vp.qty > 0 && vp.side === p.side && (sameCoin(vp.symbol, p.symbol) || sameCoin(vp.symbol, vs)),
+          );
+          if (!vHit) return false;
+          if (vHit.upl != null && Number.isFinite(vHit.upl)) {
+            liveUplById[p.id] = vHit.upl;
+          }
+        }
+        return true;
       }
       return p.mode !== "live";
     });
     if (trimEligible.length > maxPos) {
       const sortedByAgeAsc = [...trimEligible].sort((a, b) => {
-        const diff = Date.parse(a.opened_at) - Date.parse(b.opened_at);
-        if (Number.isFinite(diff) && diff !== 0) return diff;
+        const diff = toEpochMs(a.opened_at) - toEpochMs(b.opened_at);
+        if (diff !== 0) return diff;
         return a.id - b.id;
       });
       const excessTail = sortedByAgeAsc.slice(maxPos);
@@ -1695,23 +1782,21 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
           const px = await withTimeout(fetchVenueLastPrice(venue, p.symbol), 3000);
           if (Number.isFinite(px) && px > 0) {
             markPrices[p.symbol] = px;
-            return;
           }
         } catch {
-          /* fall back to latest closed bar only */
-        }
-        const cachedBars = lastBars.get(p.symbol);
-        const closed5 = cachedBars?.length ? onlyClosedBars(cachedBars, "5m") : [];
-        if (closed5.length) {
-          markPrices[p.symbol] = closed5[closed5.length - 1]!.close;
+          /* skip candidate if fresh mark price is unavailable rather than using a stale bar */
         }
       });
       const victims = selectExcessToClose(trimEligible, maxPos, markPrices, {
-        closeFeeBps: live && adapter ? FEE_BPS : PAPER_TAKER_BPS,
+        closeFeeBps: live && adapter ? Math.max(PAPER_TAKER_BPS, FEE_BPS) : PAPER_TAKER_BPS,
+        nowMs: Date.now(),
+        includeFunding: true,
+        liveUplById: live && adapter ? liveUplById : undefined,
       });
       for (const v of victims) {
         const pos = v.position;
-        const holdMs = Math.max(0, Date.now() - new Date(pos.opened_at).getTime());
+        const openTs = toEpochMs(pos.opened_at);
+        const holdMs = openTs > 0 ? Math.max(0, Date.now() - openTs) : 0;
         const side = pos.side === "short" ? ("short" as const) : ("long" as const);
         if (live && adapter && pos.mode === "live") {
           try {
@@ -1972,6 +2057,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       await cancelRemainingPending("max positions reached");
     } else {
       let liveOpenOrders: VenueOpenOrder[] | null = null;
+      const loadedOpenOrderSyms = new Set<string>();
       const livePendingOrders = pendingOrders.filter((o) => o.mode === "live");
       if (live && adapter && livePendingOrders.length && (!liveBookReady || !venueBook || liveClosedInLoop > 0 || reconAdopted > 0)) {
         try {
@@ -1984,16 +2070,18 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       if (live && adapter?.fetchOpenOrders && livePendingOrders.length) {
         const livePendingSyms = [...new Set(livePendingOrders.map((o) => venueSymbol(venue, o.symbol)))];
         try {
-          if (livePendingSyms.length === 1) {
-            liveOpenOrders = await withTimeout(adapter.fetchOpenOrders(acc, livePendingSyms[0]), 5000);
-          } else if (livePendingSyms.length <= 6) {
-            const perSym = await withTimeout(
-              Promise.all(livePendingSyms.map((vs) => adapter.fetchOpenOrders!(acc, vs))),
-              6000,
-            );
-            liveOpenOrders = perSym.flat();
-          } else {
-            liveOpenOrders = await withTimeout(adapter.fetchOpenOrders(acc), 6000);
+          const collected: VenueOpenOrder[] = [];
+          await mapPool(livePendingSyms, 4, async (vs) => {
+            try {
+              const ords = await withTimeout(adapter.fetchOpenOrders!(acc, vs), 4500);
+              loadedOpenOrderSyms.add(vs);
+              collected.push(...ords);
+            } catch {
+              /* skip symbol on error so resting orders are not falsely cancelled */
+            }
+          });
+          if (loadedOpenOrderSyms.size > 0) {
+            liveOpenOrders = collected;
           }
         } catch {
           liveOpenOrders = null;
@@ -2193,7 +2281,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
             }
             continue;
           }
-          if (liveBookReady && liveOpenOrders != null && o.exchange_order_id) {
+          if (liveBookReady && liveOpenOrders != null && loadedOpenOrderSyms.has(vs) && o.exchange_order_id) {
             const stillResting = liveOpenOrders.some(
               (ord) =>
                 ord.orderId === o.exchange_order_id ||
@@ -2218,7 +2306,11 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
         const htf2Bars = pendingBarsMap.get(`${o.symbol}|${HTF2_OF[tf]}`) ?? [];
         const htfMap = buildHtfMapFromGetter(o.symbol, (s, ktf) => pendingBarsMap.get(`${s}|${ktf}`) ?? []);
         let currentArmed: ArmedSetup | null | undefined = undefined;
-        if (bars.length >= MIN_BARS) {
+        if (
+          !isFixedBarLimitEngine(o.indicator) &&
+          bars.length >= MIN_BARS &&
+          hasRequiredHtfBars(o.indicator, tf, pendingBarsMap, o.symbol)
+        ) {
           try {
             const htfOpt = htfBars.length > 20 ? htfBars : undefined;
             const htf2Opt = htf2Bars.length > 10 ? htf2Bars : undefined;
@@ -2579,7 +2671,11 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       const htf2Bars = pendingBarsMap.get(`${w.symbol}|${HTF2_OF[tf]}`) ?? [];
       const htfMap = buildHtfMapFromGetter(w.symbol, (s, ktf) => pendingBarsMap.get(`${s}|${ktf}`) ?? []);
       let currentArmed: ArmedSetup | null | undefined = undefined;
-      if (bars.length >= MIN_BARS) {
+      if (
+        !isFixedBarLimitEngine(w.indicator) &&
+        bars.length >= MIN_BARS &&
+        hasRequiredHtfBars(w.indicator, tf, pendingBarsMap, w.symbol)
+      ) {
         try {
           const htfOpt = htfBars.length > 20 ? htfBars : undefined;
           const htf2Opt = htf2Bars.length > 10 ? htf2Bars : undefined;
@@ -3389,7 +3485,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   const allLimitSetups = [...foundArmed, ...survivingWatch];
   signals = foundArmed.length;
   const remainingSlots = Math.max(0, maxPos - openCount);
-  let used = 0;
+  const used = 0;
   const capitalPctDefault = Number(settings.capital_pct) || DEFAULT_CAPITAL_PCT;
   const capitalBase = parseCapitalBase(settings.capital_base);
   const levSizeTiers = parseLevSizeTiers(settings.lev_size_tiers);
@@ -3849,4 +3945,117 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
 
 export async function markToMarket(symbol: string, venue: VenueId = "paper") {
   return fetchVenueLastPrice(venue, symbol);
+}
+
+export async function manualClosePosition(id: number) {
+  const pos = await getPositionById(id);
+  if (!pos || pos.status !== "open") {
+    return { ok: true as const, closed: false as const };
+  }
+  const settings = await getSettings();
+  const side: "long" | "short" = pos.side === "short" ? "short" : "long";
+  const openedMs = toEpochMs(pos.opened_at);
+  const holdMs = openedMs > 0 ? Math.max(0, Date.now() - openedMs) : 0;
+  const posVenue = bookVenue(pos.venue || settings.venue);
+
+  if (pos.mode === "live") {
+    if (posVenue === "paper" || !hasLiveKeys(settings, posVenue)) {
+      throw new Error("Live keys are missing for this position's venue.");
+    }
+    const adapter = getAdapter(posVenue);
+    if (!adapter) {
+      throw new Error("Live venue adapter is unavailable.");
+    }
+    const acc = accountFrom(settings, posVenue);
+    const vs = venueSymbol(posVenue, pos.symbol);
+    let fallbackPx = Number(pos.entry);
+    try {
+      const px = await withTimeout(fetchVenueLastPrice(posVenue, pos.symbol), 4000);
+      if (Number.isFinite(px) && px > 0) fallbackPx = px;
+    } catch {
+      /* keep entry fallback if price fetch fails; live trades resolve actual fill */
+    }
+    const res = await withTimeout(adapter.closePosition(acc, vs), 8000);
+    if (!res.ok && res.message !== "flat") {
+      throw new Error(res.message || "Live close failed on venue.");
+    }
+    const resolved = await resolveLiveExit(adapter, acc, posVenue, pos, fallbackPx);
+    await closePosition(pos.id, resolved.exit, "manual", resolved.pnl, resolved.pnlR, {
+      holdMs,
+      beMoved: Boolean(pos.be_moved),
+      feesUsd: resolved.fees,
+    });
+    let finalEquity = Number(settings.equity_usd);
+    try {
+      const w = await withTimeout(readVenueWallet(adapter, acc), 4000);
+      if (w) {
+        finalEquity = w.equity;
+        await setEquity(w.equity);
+      }
+    } catch {
+      /* keep stored equity if wallet read fails */
+    }
+    const openNow = await listOpenPositions();
+    await snapshotEquity(finalEquity, openNow.length, settings.mode).catch(() => undefined);
+    return {
+      ok: true as const,
+      closed: true as const,
+      exit: resolved.exit,
+      pnl: resolved.pnl,
+      pnlR: resolved.pnlR,
+    };
+  }
+
+  let markPx = Number(pos.entry);
+  const chartVenue = posVenue;
+  try {
+    const px = await withTimeout(fetchVenueLastPrice(chartVenue, pos.symbol), 4000);
+    if (Number.isFinite(px) && px > 0) markPx = px;
+  } catch {
+    try {
+      const bars = await withTimeout(fetchKlinesCached(pos.symbol, "5m", 6, chartVenue), 3000);
+      const closed = onlyClosedBars(bars, "5m");
+      const last = closed.length ? closed[closed.length - 1] : bars[bars.length - 1];
+      if (last && Number.isFinite(last.close) && last.close > 0) markPx = last.close;
+    } catch {
+      /* keep entry fallback */
+    }
+  }
+  const slipBps = paperSlippageBps({
+    entry: markPx,
+    atr: pos.atr_at_entry ?? undefined,
+    kind: "sl_exit",
+  });
+  const exit = applyPaperSlippage(markPx, side, "close", slipBps);
+  const settled = netClosePnl({
+    side,
+    entry: Number(pos.entry),
+    exit,
+    qty: Number(pos.qty),
+    riskUsd: Number(pos.risk_usd),
+    openFee: Number(pos.fees_usd),
+    closeFeeBps: PAPER_TAKER_BPS,
+    fundingUsd: estimatePaperFundingUsd(Number(pos.notional_usd), holdMs),
+  });
+  const priorTp1Pnl = pos.tp1_hit ? Number(pos.realized_tp1_pnl || 0) : 0;
+  const priorTp1Fees = pos.tp1_hit ? Number(pos.realized_tp1_fees || 0) : 0;
+  const totalPnl = settled.pnl + priorTp1Pnl;
+  const totalFees = settled.fees + priorTp1Fees;
+  const pnlR = netPnlR(totalPnl, Number(pos.risk_usd), settled.pnlR);
+  await closePosition(pos.id, exit, "manual", totalPnl, pnlR, {
+    holdMs,
+    beMoved: Boolean(pos.be_moved),
+    feesUsd: totalFees,
+  });
+  await bumpEquity(settled.pnl);
+  const fresh = await getSettings();
+  const openNow = await listOpenPositions();
+  await snapshotEquity(Number(fresh.equity_usd), openNow.length, fresh.mode).catch(() => undefined);
+  return {
+    ok: true as const,
+    closed: true as const,
+    exit,
+    pnl: totalPnl,
+    pnlR,
+  };
 }
