@@ -75,6 +75,7 @@ import {
 import { selectExcessToClose } from "@/lib/engine/excess-trim";
 import { atr as calcAtr } from "@/lib/engine/math";
 import {
+  classifyVenueExitReason,
   findConflictingOpenPositionIds,
   hasMatchingLiveOpenPosition,
   isProtectionMatched,
@@ -432,6 +433,7 @@ async function resolveLiveExit(
   let exit = fallbackPx;
   let pnl: number | null = null;
   let fees: number | null = null;
+  let fromVenueTrades = false;
   if (adapter.fetchTrades) {
     try {
       const openedAt = new Date(pos.opened_at).getTime();
@@ -444,6 +446,7 @@ async function resolveLiveExit(
         exit = hit.exit;
         pnl = hit.pnl;
         fees = hit.fees;
+        fromVenueTrades = true;
       }
     } catch {
       /* paper fallback */
@@ -476,7 +479,7 @@ async function resolveLiveExit(
   }
   const priceR = slDist > 0 ? (side === "long" ? exit - entry : entry - exit) / slDist : 0;
   const pnlR = netPnlR(pnl, Number(pos.risk_usd), priceR);
-  return { exit, pnl, pnlR, fees };
+  return { exit, pnl, pnlR, fees, fromVenueTrades };
 }
 
 async function confirmLiveFill(
@@ -497,7 +500,7 @@ async function confirmLiveFill(
         return { ok: true, orderId, message: "fill confirmed · SL/TP on venue" };
       }
       if (!last.unknown && !last.onVenue) break;
-      if (!triedRepair && last.onVenue && (last.unknown || !last.hasSl || !last.hasTp)) {
+      if (!triedRepair && (last.unknown || (last.onVenue && (!last.hasSl || !last.hasTp)))) {
         triedRepair = true;
         let repairSide = meta?.side;
         let repairQty = meta?.qty ?? 0;
@@ -515,20 +518,23 @@ async function confirmLiveFill(
         }
         if (repairSide && repairQty > 0 && sl > 0 && tp > 0) {
           await adapter.updateStop(acc, { symbol, side: repairSide, sl, tp, qty: repairQty }).catch(() => undefined);
-          await sleep(350);
+          await sleep(500);
           continue;
         }
       }
     } catch {
       last = { onVenue: false, hasSl: false, hasTp: false, unknown: true };
     }
-    if (i < 4) await sleep(400);
+    if (i < 4) await sleep(500);
   }
-  const why = last.unknown
-    ? "live fill unconfirmed (venue read failed)"
-    : !last.onVenue
-      ? "live fill not on venue"
-      : `live fill missing ${[!last.hasSl && "SL", !last.hasTp && "TP"].filter(Boolean).join("+")}`;
+  if (last.unknown) {
+    // Do not flatten or stamp ORPHAN_MARK when stop-read timed out/errored; tick audit checks & repairs stops next cycle.
+    return { ok: true, orderId, message: "fill open · stop audit queued" };
+  }
+  if (!last.onVenue) {
+    return { ok: false, orderId, message: "live fill not on venue" };
+  }
+  const why = `live fill missing ${[!last.hasSl && "SL", !last.hasTp && "TP"].filter(Boolean).join("+")}`;
   try {
     const closed = await adapter.closePosition(acc, symbol);
     const flat = closed.ok || closed.message === "flat";
@@ -721,7 +727,7 @@ async function reconcileLiveVenuePositions(opts: {
       Math.abs(vp.entry - plan.sl) > 0
         ? Math.abs(plan.tp - vp.entry) / Math.abs(vp.entry - plan.sl)
         : 1.5;
-    const stillUnprotected = prot.unknown || !prot.hasSl || !prot.hasTp;
+    const stillUnprotected = !prot.unknown && prot.onVenue && (!prot.hasSl || !prot.hasTp);
     const reasonText = [recovered?.reason || "venue sync", stillUnprotected ? ORPHAN_MARK : ""]
       .filter(Boolean)
       .join(" · ");
@@ -1198,29 +1204,63 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       if (pos.venue && pos.venue !== "paper" && bookVenue(pos.venue) !== venue) continue;
     }
     if (live && adapter && pos.mode === "live" && isOrphanPosition(pos)) {
+      const vs = venueSymbol(venue, pos.symbol);
+      const side = pos.side === "short" ? ("short" as const) : ("long" as const);
+      let protCheck: ProtectionSnapshot = { onVenue: true, hasSl: false, hasTp: false, unknown: true };
       try {
-        const res = await adapter.closePosition(acc, venueSymbol(venue, pos.symbol));
-        if (res.ok || res.message === "flat") {
-          let exitPx = Number(pos.entry);
-          try {
-            const last = await fetchVenueLastPrice(venue, pos.symbol);
-            if (Number.isFinite(last)) exitPx = last;
-          } catch {
-            /* keep entry */
-          }
-          const resolved = await resolveLiveExit(adapter, acc, venue, pos, exitPx);
-          const holdMs = Math.max(0, Date.now() - new Date(pos.opened_at).getTime());
-          await closePosition(pos.id, resolved.exit, "flatten retry", resolved.pnl, resolved.pnlR, {
-            holdMs,
-            beMoved: false,
-            feesUsd: resolved.fees,
-          });
-          closed += 1;
-          liveClosedInLoop += 1;
-          continue;
-        }
+        protCheck = await withTimeout(
+          adapter.fetchProtection(acc, { symbol: vs, sl: Number(pos.sl), tp: Number(pos.tp) }),
+          3000,
+        );
       } catch {
-        /* still walk SL/TP below; retry flatten next tick */
+        protCheck = { onVenue: true, hasSl: false, hasTp: false, unknown: true };
+      }
+      if (!protCheck.unknown && protCheck.onVenue && (!protCheck.hasSl || !protCheck.hasTp)) {
+        await withTimeout(
+          adapter.updateStop(acc, {
+            symbol: vs,
+            side,
+            sl: Number(pos.sl),
+            tp: Number(pos.tp),
+            qty: Number(pos.qty),
+          }),
+          3500,
+        ).catch(() => undefined);
+        await sleep(250);
+        try {
+          protCheck = await withTimeout(
+            adapter.fetchProtection(acc, { symbol: vs, sl: Number(pos.sl), tp: Number(pos.tp) }),
+            3000,
+          );
+        } catch {
+          protCheck = { onVenue: true, hasSl: false, hasTp: false, unknown: true };
+        }
+      }
+      if (!protCheck.unknown && protCheck.onVenue && (!protCheck.hasSl || !protCheck.hasTp)) {
+        try {
+          const res = await adapter.closePosition(acc, vs);
+          if (res.ok || res.message === "flat") {
+            let exitPx = Number(pos.entry);
+            try {
+              const last = await fetchVenueLastPrice(venue, pos.symbol);
+              if (Number.isFinite(last)) exitPx = last;
+            } catch {
+              /* keep entry */
+            }
+            const resolved = await resolveLiveExit(adapter, acc, venue, pos, exitPx);
+            const holdMs = Math.max(0, Date.now() - new Date(pos.opened_at).getTime());
+            await closePosition(pos.id, resolved.exit, "flatten retry", resolved.pnl, resolved.pnlR, {
+              holdMs,
+              beMoved: false,
+              feesUsd: resolved.fees,
+            });
+            closed += 1;
+            liveClosedInLoop += 1;
+            continue;
+          }
+        } catch {
+          /* still walk SL/TP below; retry flatten next tick */
+        }
       }
     }
     let syncedEntry = Number(pos.entry);
@@ -1564,10 +1604,35 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
           /* keep entry */
         }
         const resolved = await resolveLiveExit(adapter, acc, venue, pos, exitPx);
+        if (!resolved.fromVenueTrades) {
+          try {
+            const recheck = await withTimeout(adapter.fetchPositions(acc), 3000);
+            const stillOnVenue = recheck.some(
+              (p) =>
+                p.qty > 0 &&
+                p.side === pos.side &&
+                (sameCoin(p.symbol, pos.symbol) || sameCoin(p.symbol, venueSymbol(venue, pos.symbol))),
+            );
+            if (stillOnVenue) {
+              venueBook = recheck;
+              continue;
+            }
+          } catch {
+            /* proceed with resolved exit if recheck also failed */
+          }
+        }
+        const classified = classifyVenueExitReason({
+          side: pos.side === "short" ? "short" : "long",
+          entry: Number(pos.entry),
+          sl: Number(pos.sl),
+          tp: Number(pos.tp),
+          exitPx: resolved.exit,
+          beMoved: Boolean(pos.be_moved),
+        });
         const holdMs = Math.max(0, Date.now() - new Date(pos.opened_at).getTime());
-        await closePosition(pos.id, resolved.exit, "venue", resolved.pnl, resolved.pnlR, {
+        await closePosition(pos.id, resolved.exit, classified, resolved.pnl, resolved.pnlR, {
           holdMs,
-          beMoved: false,
+          beMoved: classified === "be" || Boolean(pos.be_moved),
           feesUsd: resolved.fees,
         });
         closed += 1;
@@ -1618,21 +1683,32 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       return p.mode !== "live";
     });
     if (trimEligible.length > maxPos) {
+      const sortedByAgeAsc = [...trimEligible].sort((a, b) => {
+        const diff = Date.parse(a.opened_at) - Date.parse(b.opened_at);
+        if (Number.isFinite(diff) && diff !== 0) return diff;
+        return a.id - b.id;
+      });
+      const excessTail = sortedByAgeAsc.slice(maxPos);
       const markPrices: Record<string, number> = {};
-      await mapPool(trimEligible, 4, async (p) => {
+      await mapPool(excessTail, 4, async (p) => {
+        try {
+          const px = await withTimeout(fetchVenueLastPrice(venue, p.symbol), 3000);
+          if (Number.isFinite(px) && px > 0) {
+            markPrices[p.symbol] = px;
+            return;
+          }
+        } catch {
+          /* fall back to latest closed bar only */
+        }
         const cachedBars = lastBars.get(p.symbol);
         const closed5 = cachedBars?.length ? onlyClosedBars(cachedBars, "5m") : [];
-        if (closed5.length) markPrices[p.symbol] = closed5[closed5.length - 1]!.close;
-        if (live && adapter) {
-          try {
-            const px = await withTimeout(fetchVenueLastPrice(venue, p.symbol), 3000);
-            if (Number.isFinite(px) && px > 0) markPrices[p.symbol] = px;
-          } catch {
-            /* keep closed 5m fallback */
-          }
+        if (closed5.length) {
+          markPrices[p.symbol] = closed5[closed5.length - 1]!.close;
         }
       });
-      const victims = selectExcessToClose(trimEligible, maxPos, markPrices);
+      const victims = selectExcessToClose(trimEligible, maxPos, markPrices, {
+        closeFeeBps: live && adapter ? FEE_BPS : PAPER_TAKER_BPS,
+      });
       for (const v of victims) {
         const pos = v.position;
         const holdMs = Math.max(0, Date.now() - new Date(pos.opened_at).getTime());
@@ -1943,7 +2019,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
           );
           if (venueHit && !hasMatchingLiveOpenPosition(venueHit, stillOpen, venue)) {
             const htfFull = isHtfTf(tf) && htfMax > 0 && htfOpen >= htfMax;
-            if (openCount >= maxPos || htfFull) {
+            if ((openCount >= maxPos && !autoTrimExcess) || htfFull) {
               const closedCap = await adapter.closePosition(acc, vs).catch(() => ({ ok: false, message: "close failed" }));
               if (closedCap.ok || closedCap.message === "flat") {
                 resolvedPendingIds.add(o.id);

@@ -154,7 +154,9 @@ async function signed(
       method,
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: useBody ? body : undefined,
+      signal: AbortSignal.timeout(12_000),
     });
+    recordAsterResponseHeaders(res.headers, res.status);
     return parseAster(res, v3);
   }
   if (!account.apiKey || !account.apiSecret) {
@@ -170,7 +172,9 @@ async function signed(
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body: method === "POST" ? qs : undefined,
+    signal: AbortSignal.timeout(12_000),
   });
+  recordAsterResponseHeaders(res.headers, res.status);
   return parseAster(res, path);
 }
 
@@ -379,6 +383,23 @@ async function asterPlaceOneProtect(
       }
     }
   }
+  if (qty > 0) {
+    try {
+      await signed(account, "POST", "/fapi/v1/order", {
+        symbol,
+        side: closeSide,
+        type: marketType,
+        quantity: qty,
+        stopPrice: price,
+        reduceOnly: "true",
+        workingType: "CONTRACT_PRICE",
+        newClientOrderId: clientId(`d${Date.now()}`),
+      });
+      return "";
+    } catch {
+      /* try closePosition=true fallback below */
+    }
+  }
   try {
     await signed(account, "POST", "/fapi/v1/order", {
       symbol,
@@ -391,23 +412,6 @@ async function asterPlaceOneProtect(
     });
     return "";
   } catch (err) {
-    if (qty > 0) {
-      try {
-        await signed(account, "POST", "/fapi/v1/order", {
-          symbol,
-          side: closeSide,
-          type: marketType,
-          quantity: qty,
-          stopPrice: price,
-          reduceOnly: "true",
-          workingType: "CONTRACT_PRICE",
-          newClientOrderId: clientId(`d${Date.now()}`),
-        });
-        return "";
-      } catch (err2) {
-        return err2 instanceof Error ? err2.message : err instanceof Error ? err.message : "rejected";
-      }
-    }
     return err instanceof Error ? err.message : "rejected";
   }
 }

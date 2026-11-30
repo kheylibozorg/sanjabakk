@@ -345,7 +345,7 @@ export function isProtectionMatched(opts: {
 }): boolean {
   const { side, entry, wantSl, wantTp, prot } = opts;
   if (!prot || prot.unknown || !prot.onVenue || !prot.hasSl || !prot.hasTp) return false;
-  const tol = opts.tolFrac ?? 0.004;
+  const tol = opts.tolFrac ?? 0.01;
   if (prot.slPrice != null && prot.slPrice > 0) {
     if (!validSideStop(side, entry, prot.slPrice) || nearEntryPx(entry, prot.slPrice)) return false;
     if (wantSl > 0 && Math.abs(prot.slPrice - wantSl) / Math.max(1e-12, wantSl) > tol) return false;
@@ -506,4 +506,42 @@ export function isAsterProtectiveOrder(o: {
   if (o.reduceOnly === true || String(o.reduceOnly).toLowerCase() === "true") return true;
   if (cid.startsWith("psl") || cid.startsWith("ptp")) return true;
   return false;
+}
+
+/**
+ * Classifies an already-closed exchange position (gone before 5m candle close)
+ * using the actual exchange fill price instead of blindly stamping "venue".
+ */
+export function classifyVenueExitReason(input: {
+  side: VenueSide;
+  entry: number;
+  sl: number;
+  tp: number;
+  exitPx: number;
+  beMoved?: boolean;
+}): "tp" | "be" | "sl" | "venue" {
+  const { side, entry, sl, tp, exitPx } = input;
+  if (!(exitPx > 0) || !(entry > 0)) return "venue";
+  const isLong = side === "long";
+  const near = (a: number, b: number, tol = 0.006) =>
+    a > 0 && b > 0 && Math.abs(a - b) / Math.max(1e-12, b) <= tol;
+
+  if (tp > 0) {
+    const pastTp = isLong ? exitPx >= tp * 0.998 : exitPx <= tp * 1.002;
+    if (pastTp || near(exitPx, tp, 0.006)) return "tp";
+  }
+
+  const slInBeZone =
+    sl > 0 && (isLong ? sl >= entry - entry * 0.0005 : sl <= entry + entry * 0.0005);
+  if ((input.beMoved || slInBeZone) && sl > 0 && (near(exitPx, sl, 0.006) || near(exitPx, entry, 0.006))) {
+    return "be";
+  }
+
+  if (sl > 0) {
+    const pastSl = isLong ? exitPx <= sl * 1.004 : exitPx >= sl * 0.996;
+    const adverse = isLong ? exitPx < entry : exitPx > entry;
+    if (adverse && (near(exitPx, sl, 0.008) || pastSl)) return "sl";
+  }
+
+  return "venue";
 }

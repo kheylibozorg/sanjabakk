@@ -300,5 +300,15 @@ describe("live position reconciliation & SL/TP recovery", () => {
       false,
     );
   });
+
+  it("classifyVenueExitReason distinguishes intra-candle TP, BE, SL fills from external venue closes", async () => {
+    const { classifyVenueExitReason } = await import("./live-reconcile.ts");
+    assert.equal(classifyVenueExitReason({ side: "long", entry: 100, sl: 97, tp: 106, exitPx: 106.1 }), "tp");
+    assert.equal(classifyVenueExitReason({ side: "long", entry: 100, sl: 100.1, tp: 106, exitPx: 100.05, beMoved: true }), "be");
+    assert.equal(classifyVenueExitReason({ side: "long", entry: 100, sl: 97, tp: 106, exitPx: 96.95 }), "sl");
+    assert.equal(classifyVenueExitReason({ side: "long", entry: 100, sl: 97, tp: 106, exitPx: 102.5 }), "venue");
+    assert.equal(classifyVenueExitReason({ side: "short", entry: 100, sl: 103, tp: 94, exitPx: 93.9 }), "tp");
+    assert.equal(classifyVenueExitReason({ side: "short", entry: 100, sl: 103, tp: 94, exitPx: 103.1 }), "sl");
+  });
 });
 

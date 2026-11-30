@@ -346,7 +346,7 @@ function flattenMessage(closed: PlaceOrderResult, why: string, orderId?: string)
 function pxClose(a: number, b: number) {
   if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
   const scale = Math.max(Math.abs(b), Math.abs(a), 1e-9);
-  return Math.abs(a - b) / scale < 0.002;
+  return Math.abs(a - b) / scale < 0.01;
 }
 
 export function filledMetaOf(result: unknown): { fillPrice?: number; filledQty?: number } {
@@ -778,6 +778,7 @@ export const hyperliquidAdapter: ExchangeAdapter = {
       }
 
       const first = await placeFresh();
+      await sleep(200);
       async function venueHasNewPair() {
         const opens = await listTriggers(account, coin);
         const hasSl = opens.some((o) => o.tpsl === "sl" && pxClose(Number(o.triggerPx), order.sl));
@@ -788,6 +789,7 @@ export const hyperliquidAdapter: ExchangeAdapter = {
       let check = await venueHasNewPair();
       if (!check.hasSl || !check.hasTp) {
         await placeFresh();
+        await sleep(200);
         check = await venueHasNewPair();
       }
       if (check.hasSl && check.hasTp) {

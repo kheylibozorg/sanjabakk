@@ -27,16 +27,16 @@ test("selectExcessToClose returns empty when open positions are within maxPositi
       },
     ],
     2,
-    { BTCUSDT: 99, ETHUSDT: 205 },
+    { BTCUSDT: 105, ETHUSDT: 190 },
   );
   assert.equal(res.length, 0);
 });
 
-test("selectExcessToClose picks positions with highest PnL / smallest loss first", () => {
+test("never closes older multi-hour core positions at a loss even when newer excess trades are negative", () => {
   const positions = [
     {
       id: 1,
-      symbol: "LOSER_BIG",
+      symbol: "OLD_SMALL_LOSS",
       side: "long",
       entry: 100,
       qty: 10,
@@ -47,48 +47,138 @@ test("selectExcessToClose picks positions with highest PnL / smallest loss first
     },
     {
       id: 2,
-      symbol: "LOSER_TINY",
+      symbol: "OLD_PROFIT",
       side: "long",
       entry: 100,
       qty: 10,
       risk_usd: 50,
       fees_usd: 0.5,
       notional_usd: 1000,
-      opened_at: "2026-01-01T00:01:00Z",
+      opened_at: "2026-01-01T01:00:00Z",
     },
     {
       id: 3,
-      symbol: "SMALL_GREEN",
+      symbol: "NEW_EXCESS_LOSS",
+      side: "long",
+      entry: 100,
+      qty: 10,
+      risk_usd: 50,
+      fees_usd: 0.5,
+      notional_usd: 1000,
+      opened_at: "2026-01-01T05:00:00Z",
+    },
+    {
+      id: 4,
+      symbol: "NEW_EXCESS_TINY_GREEN",
       side: "short",
       entry: 100,
       qty: 10,
       risk_usd: 50,
       fees_usd: 0.5,
       notional_usd: 1000,
-      opened_at: "2026-01-01T00:02:00Z",
+      opened_at: "2026-01-01T05:01:00Z",
     },
+  ];
+
+  // Max 2 concurrent -> ids 1 & 2 are core trades and MUST stay untouched.
+  // id 3 is in loss (-$10); id 4 is only +$0.80 gross (doesn't cover $0.5 open + $0.5 close + spread).
+  const held = selectExcessToClose(positions, 2, {
+    OLD_SMALL_LOSS: 99.9,
+    OLD_PROFIT: 105,
+    NEW_EXCESS_LOSS: 99,
+    NEW_EXCESS_TINY_GREEN: 99.92,
+  });
+  assert.equal(held.length, 0);
+});
+
+test("closes ONLY newly opened excess positions once profit covers fees + spread + small profit", () => {
+  const positions = [
     {
-      id: 4,
-      symbol: "LOSER_MID",
+      id: 1,
+      symbol: "OLD_CORE_1",
       side: "long",
       entry: 100,
       qty: 10,
       risk_usd: 50,
       fees_usd: 0.5,
       notional_usd: 1000,
-      opened_at: "2026-01-01T00:03:00Z",
+      opened_at: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: 2,
+      symbol: "OLD_CORE_2",
+      side: "long",
+      entry: 100,
+      qty: 10,
+      risk_usd: 50,
+      fees_usd: 0.5,
+      notional_usd: 1000,
+      opened_at: "2026-01-01T01:00:00Z",
+    },
+    {
+      id: 3,
+      symbol: "NEW_EXCESS_WAITING",
+      side: "long",
+      entry: 100,
+      qty: 10,
+      risk_usd: 50,
+      fees_usd: 0.5,
+      notional_usd: 1000,
+      opened_at: "2026-01-01T05:00:00Z",
+    },
+    {
+      id: 4,
+      symbol: "NEW_EXCESS_READY",
+      side: "short",
+      entry: 100,
+      qty: 10,
+      risk_usd: 50,
+      fees_usd: 0.5,
+      notional_usd: 1000,
+      opened_at: "2026-01-01T05:01:00Z",
     },
   ];
 
-  // Max 2 concurrent -> 2 excess must be closed: SMALL_GREEN (+$10) and LOSER_TINY (-$1)
   const victims = selectExcessToClose(positions, 2, {
-    LOSER_BIG: 95,    // -$50
-    LOSER_TINY: 99.9, // -$1
-    SMALL_GREEN: 99,  // +$10 (short)
-    LOSER_MID: 98,    // -$20
+    OLD_CORE_1: 102,
+    OLD_CORE_2: 103,
+    NEW_EXCESS_WAITING: 100.05, // +$0.50 gross, negative after open+close fee+spread
+    NEW_EXCESS_READY: 99.6,    // +$4.00 gross, cleanly positive after open+close fee+spread
   });
 
-  assert.equal(victims.length, 2);
-  assert.equal(victims[0]?.position.symbol, "SMALL_GREEN");
-  assert.equal(victims[1]?.position.symbol, "LOSER_TINY");
+  assert.equal(victims.length, 1);
+  assert.equal(victims[0]?.position.symbol, "NEW_EXCESS_READY");
+  assert.ok(victims[0]!.estimatedPnlUsd > 0);
+});
+
+test("skips excess candidate when mark price is missing instead of falling back to entry", () => {
+  const victims = selectExcessToClose(
+    [
+      {
+        id: 1,
+        symbol: "CORE1",
+        side: "long",
+        entry: 100,
+        qty: 10,
+        risk_usd: 50,
+        fees_usd: 0.5,
+        notional_usd: 1000,
+        opened_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: 2,
+        symbol: "EXCESS_NO_PRICE",
+        side: "long",
+        entry: 100,
+        qty: 10,
+        risk_usd: 50,
+        fees_usd: 0.5,
+        notional_usd: 1000,
+        opened_at: "2026-01-01T02:00:00Z",
+      },
+    ],
+    1,
+    { CORE1: 110 },
+  );
+  assert.equal(victims.length, 0);
 });
