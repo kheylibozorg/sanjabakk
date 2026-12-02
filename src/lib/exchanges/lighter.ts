@@ -320,7 +320,7 @@ export function classifyLighterProtection(
   let tpPrice: number | undefined;
   const pxClose = (a: number, b: number) => {
     if (!(a > 0) || !(b > 0)) return false;
-    return Math.abs(a - b) / Math.max(a, b) < 0.025;
+    return Math.abs(a - b) / Math.max(a, b) < 0.002;
   };
   for (const o of orders) {
     if (!o.reduce_only) continue;

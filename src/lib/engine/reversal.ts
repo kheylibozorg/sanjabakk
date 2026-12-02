@@ -64,7 +64,7 @@ function runApex1(
   const is1h = tf === "1h";
   const is4h = tf === "4h";
 
-  const sides: SidesFilter = is4h ? "Short" : "Both";
+  const sides = (is4h ? "Short" : "Both") as SidesFilter;
   const rrTarget = is4h ? 1.0 : 1.1;
   const ftcFrac = is4h ? 0.15 : is1h ? 0.25 : is15m ? 0.15 : 0.25;
   const slMult = is4h ? 0.85 : 1.35;
@@ -411,7 +411,7 @@ function runApex15(
   const is15m = tf === "15m";
   const is1h = tf === "1h";
 
-  const sides: SidesFilter = "Both";
+  const sides = "Both" as SidesFilter;
   const useHtf = true;
   const useHtf2 = is15m || !is5m && !is1h; // 15m and 4h
   const useEma84 = !is5m;

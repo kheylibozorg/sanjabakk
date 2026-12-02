@@ -1,138 +1,151 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { customAtr, ema } from "./math.ts";
+import { runReversalEngine } from "./reversal.ts";
+import { resampleClosed } from "./run.ts";
 import {
   ALL_INDICATORS,
   APEX_INDICATORS,
-  HALCYON_INDICATORS,
+  FRACTAL_INDICATORS,
+  KETEX_INDICATORS,
+  RANGE_INDICATORS,
   SCAN_RULE,
-  apexProfile,
+  TF_MS,
   indicatorLabel,
+  isApexName,
+  isFractalName,
+  isKetexName,
+  isRangeName,
   type Bar,
+  type HtfMap,
   type Timeframe,
 } from "./types.ts";
 
-describe("APEX locked lab profiles", () => {
-  it("keeps 1R / 1.5R / 2R gates and still scans them first", () => {
+function apexWalk(tf: Timeframe = "15m"): { bars: Bar[]; htfMap: HtfMap } {
+  const step = TF_MS[tf];
+  const t0 = Date.UTC(2024, 0, 1);
+  const bars: Bar[] = [];
+  const push = (open: number, high: number, low: number, close: number, volume = 1200) => {
+    bars.push({ time: t0 + bars.length * step, open, high, low, close, volume });
+  };
+
+  // Warmup: 280 bars oscillating around 100 (~1.0 range)
+  let p = 100;
+  for (let i = 0; i < 280; i++) {
+    const dir = i % 2 === 0 ? 1 : -1;
+    const o = p;
+    const c = p + dir * 0.4;
+    push(o, Math.max(o, c) + 0.3, Math.min(o, c) - 0.3, c, 1000);
+    p = c;
+  }
+
+  // Leg down into support ~94.0 with double bottom + bullish cover bar
+  push(100.0, 100.1, 98.2, 98.3, 1200);
+  push(98.3, 98.4, 96.3, 96.4, 1200);
+  push(96.4, 96.5, 94.0, 94.2, 1200);
+  // Master bearish bar + strong bullish cover
+  push(95.0, 95.05, 94.0, 94.1, 1300);
+  push(94.2, 95.5, 94.15, 95.45, 1600);
+  // Rally away
+  push(95.45, 97.2, 95.4, 97.1, 1400);
+  push(97.1, 98.4, 97.0, 98.2, 1400);
+  push(98.2, 98.8, 97.5, 97.8, 1100);
+  // Return for second test sweep below 94.0
+  push(97.8, 97.9, 95.8, 95.9, 1200);
+  push(95.9, 96.0, 93.85, 93.95, 1300);
+  push(94.9, 94.95, 93.85, 93.95, 1400);
+  push(94.0, 95.8, 93.9, 95.75, 1800);
+  // Hold above limit
+  push(95.75, 96.6, 95.4, 96.4, 1200);
+  push(96.4, 97.1, 95.8, 96.9, 1200);
+
+  const now = bars[bars.length - 1]!.time + step;
+  const htfMap: HtfMap = {
+    "15m": tf === "15m" ? bars : resampleClosed(bars, "15m", now),
+    "1h": resampleClosed(bars, "1h", now),
+    "4h": resampleClosed(bars, "4h", now),
+    "1d": resampleClosed(bars, "1d", now),
+    "1w": resampleClosed(bars, "1w", now),
+  };
+  return { bars, htfMap };
+}
+
+describe("6 canonical engine registry & APEX metadata", () => {
+  it("exposes exactly the 6 canonical engines in SCAN_RULE and label helpers", () => {
     assert.deepEqual(APEX_INDICATORS, ["APEX1", "APEX15", "APEX2"]);
-    assert.deepEqual(HALCYON_INDICATORS, ["HAEG", "HVES", "HORI", "HALC"]);
-    assert.deepEqual(ALL_INDICATORS, ["APEX1", "APEX15", "APEX2", "HAEG", "HVES", "HORI", "HALC", "TREX1", "TREX12", "KETEX", "SHETEX"]);
+    assert.deepEqual(FRACTAL_INDICATORS, ["TREX_FRACTAL"]);
+    assert.deepEqual(KETEX_INDICATORS, ["KETEX"]);
+    assert.deepEqual(RANGE_INDICATORS, ["RANGE2"]);
+    assert.deepEqual(ALL_INDICATORS, ["APEX1", "APEX15", "APEX2", "TREX_FRACTAL", "KETEX", "RANGE2"]);
+
     for (const tf of ["5m", "15m", "1h", "4h"] as Timeframe[]) {
-      assert.deepEqual(SCAN_RULE[tf].slice(0, 3), ["APEX2", "APEX15", "APEX1"]);
-      assert.deepEqual(SCAN_RULE[tf].slice(3, 7), ["HORI", "HVES", "HAEG", "HALC"]);
-      assert.deepEqual(SCAN_RULE[tf].slice(7, 9), ["TREX12", "TREX1"]);
-      assert.deepEqual(SCAN_RULE[tf].slice(9), ["KETEX", "SHETEX"]);
+      assert.deepEqual(SCAN_RULE[tf], ["APEX2", "APEX15", "APEX1", "TREX_FRACTAL", "KETEX", "RANGE2"]);
     }
+
     assert.equal(indicatorLabel("APEX1"), "1R");
     assert.equal(indicatorLabel("APEX15"), "1.5R");
     assert.equal(indicatorLabel("APEX2"), "2R");
-    assert.equal(indicatorLabel("HAEG"), "Aegis");
-    assert.equal(indicatorLabel("HVES"), "Vesper");
-    assert.equal(indicatorLabel("HORI"), "Orion");
-    assert.equal(indicatorLabel("HALC"), "Coil");
-    assert.equal(indicatorLabel("TREX1"), "T1.0");
-    assert.equal(indicatorLabel("TREX12"), "T1.2");
+    assert.equal(indicatorLabel("TREX_FRACTAL"), "Fractal 1.15R");
     assert.equal(indicatorLabel("KETEX"), "KETEX");
-    assert.equal(indicatorLabel("SHETEX"), "SHETEX");
+    assert.equal(indicatorLabel("RANGE2"), "Range 2");
+
+    assert.equal(isApexName("APEX1"), true);
+    assert.equal(isApexName("APEX15"), true);
+    assert.equal(isApexName("APEX2"), true);
+    assert.equal(isApexName("TREX_FRACTAL"), false);
+    assert.equal(isFractalName("TREX_FRACTAL"), true);
+    assert.equal(isKetexName("KETEX"), true);
+    assert.equal(isRangeName("RANGE2"), true);
   });
 
-  it("locks 1R auto-gates from the published Pine", () => {
-    const m5 = apexProfile("APEX1", "5m");
-    assert.equal(m5.rr, 1);
-    assert.equal(m5.sides, "Short");
-    assert.equal(m5.minBr, 0.45);
-    assert.equal(m5.emaStack, true);
-    assert.equal(m5.requireDI, true);
-    assert.equal(m5.requireCover1, false);
-    assert.equal(m5.minTests, 1);
-    assert.equal(m5.minAwayAtr, 1.5);
-    assert.equal(m5.slAtrMult, 0.15);
-    assert.equal(m5.minRoomR, 1.8);
-    assert.equal(m5.ftcWait, 12);
-    assert.equal(m5.cooldownBars, 2);
-    assert.equal(m5.minLegAtr, 2.2);
-    assert.equal(m5.bandAtr, 0.8);
-    assert.equal(m5.minStopPct, 0.35);
-    assert.equal(m5.widenStop, false);
-    assert.equal(m5.minVol, 0);
+  it("runs APEX1, APEX15, APEX2 with exact RR, BE, and cancelOnTp semantics", () => {
+    const { bars, htfMap } = apexWalk("15m");
+    for (const tf of ["5m", "15m", "1h", "4h"] as Timeframe[]) {
+      for (const name of APEX_INDICATORS) {
+        const res = runReversalEngine(bars, tf, name, undefined, undefined, htfMap);
+        assert.ok(Array.isArray(res.signals));
+        assert.ok(res.lastBias === "LONG" || res.lastBias === "SHORT" || res.lastBias === "FLAT");
 
-    const m15 = apexProfile("APEX1", "15m");
-    assert.equal(m15.sides, "Both");
-    assert.equal(m15.minBr, 0.55);
-    assert.equal(m15.emaStack, false);
-    assert.equal(m15.requireDI, false);
-    assert.equal(m15.requireCover1, true);
-    assert.equal(m15.minTests, 2);
-    assert.equal(m15.slAtrMult, 0.5);
-    assert.equal(m15.minRoomR, 1.2);
-    assert.equal(m15.minStopPct, 0.5);
-    assert.equal(m15.bandAtr, 0.85);
+        const checkEntry = (s: {
+          indicator: string;
+          side: "long" | "short";
+          entry: number;
+          sl: number;
+          tp: number;
+          rr: number;
+          beAtR?: number;
+          cancelOnTp?: boolean;
+          frontRunR?: number;
+        }) => {
+          assert.equal(s.indicator, name);
+          assert.equal(s.beAtR, undefined);
+          assert.ok(s.entry > 0 && s.sl > 0 && s.tp > 0);
+          if (s.side === "long") assert.ok(s.sl < s.entry && s.tp > s.entry);
+          else assert.ok(s.sl > s.entry && s.tp < s.entry);
 
-    const h1 = apexProfile("APEX1", "1h");
-    const h4 = apexProfile("APEX1", "4h");
-    assert.equal(h1.minBr, 0.6);
-    assert.equal(h1.minStopPct, 0.6);
-    assert.equal(h1.sides, "Both");
-    assert.equal(h1.emaStack, true);
-    assert.deepEqual(h4, h1);
-  });
+          if (name === "APEX1") {
+            assert.equal(s.cancelOnTp, false);
+            assert.equal(s.rr, tf === "4h" ? 1.0 : 1.1);
+            if (tf === "4h") assert.equal(s.side, "short");
+          } else if (name === "APEX15") {
+            assert.equal(s.cancelOnTp, true);
+            assert.equal(s.rr, 1.5);
+          } else if (name === "APEX2") {
+            assert.equal(s.cancelOnTp, false);
+            assert.equal(s.rr, tf === "5m" ? 2.2 : 2.0);
+            if (tf === "5m") {
+              assert.equal(s.side, "short");
+              assert.equal(s.frontRunR, 1.2);
+            } else {
+              assert.equal(s.frontRunR, undefined);
+            }
+          }
+        };
 
-  it("locks 1.5R auto-gates from the published Pine", () => {
-    const m5 = apexProfile("APEX15", "5m");
-    assert.equal(m5.rr, 1.5);
-    assert.equal(m5.sides, "Short");
-    assert.equal(m5.minBr, 0.55);
-    assert.equal(m5.requireCover1, true);
-    assert.equal(m5.minTests, 2);
-    assert.equal(m5.minLegAtr, 2.6);
-    assert.equal(m5.bandAtr, 0.7);
-    assert.equal(m5.minStopPct, 0.233);
-    assert.equal(m5.widenStop, true);
-
-    const m15 = apexProfile("APEX15", "15m");
-    assert.equal(m15.sides, "Both");
-    assert.equal(m15.slAtrMult, 0.35);
-    assert.equal(m15.ftcWait, 8);
-    assert.equal(m15.cooldownBars, 5);
-    assert.equal(m15.minStopPct, 0.35);
-    assert.equal(m15.widenStop, true);
-
-    const h1 = apexProfile("APEX15", "1h");
-    assert.equal(h1.minBr, 0.75);
-    assert.equal(h1.requireCover1, false);
-    assert.equal(h1.minStopPct, 0.4);
-    assert.equal(h1.widenStop, false);
-    assert.equal(h1.sides, "Both");
-  });
-
-  it("locks 2R auto-gates from the published Pine — shorts only", () => {
-    const m5 = apexProfile("APEX2", "5m");
-    assert.equal(m5.rr, 2);
-    assert.equal(m5.sides, "Short");
-    assert.equal(m5.minBr, 0.7);
-    assert.equal(m5.emaStack, false);
-    assert.equal(m5.requireDI, true);
-    assert.equal(m5.minVol, 0.8);
-    assert.equal(m5.minStopPct, 0.175);
-    assert.equal(m5.widenStop, true);
-
-    const m15 = apexProfile("APEX2", "15m");
-    assert.equal(m15.sides, "Short");
-    assert.equal(m15.minVol, 0.9);
-    assert.equal(m15.minStopPct, 0.25);
-    assert.equal(m15.widenStop, true);
-    assert.equal(m15.requireCover1, false);
-
-    const h1 = apexProfile("APEX2", "1h");
-    assert.equal(h1.sides, "Short");
-    assert.equal(h1.minBr, 0);
-    assert.equal(h1.requireCover1, true);
-    assert.equal(h1.minRoomR, 2.2);
-    assert.equal(h1.ftcWait, 8);
-    assert.equal(h1.cooldownBars, 3);
-    assert.equal(h1.minStopPct, 0.45);
-    assert.equal(h1.widenStop, false);
-    assert.equal(apexProfile("APEX2", "4h").sides, "Short");
+        for (const sig of res.signals) checkEntry(sig);
+        if (res.armedSetup) checkEntry(res.armedSetup);
+      }
+    }
   });
 });
 

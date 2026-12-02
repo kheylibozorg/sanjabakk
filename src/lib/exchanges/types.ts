@@ -154,9 +154,9 @@ export type ExchangeAdapter = {
   cancelOrder?(account: ExchangeAccount, input: { symbol: string; orderId: string }): Promise<{ ok: boolean; message: string }>;
   /** List currently resting open limit entry orders on the venue. */
   fetchOpenOrders?(account: ExchangeAccount, symbol?: string): Promise<VenueOpenOrder[]>;
-  /** Move the venue stop (TREX/SHETEX/TP1 break-even). Must keep TP in place. */
+  /** Move the venue stop (TREX_FRACTAL / KETEX TP1 break-even). Must keep TP in place. */
   updateStop(account: ExchangeAccount, order: UpdateStopInput): Promise<PlaceOrderResult>;
-  /** Reduce-only partial market close for TP1 scaled exits (HALC 70%, KETEX 40%). */
+  /** Reduce-only partial market close for TP1 scaled exits (KETEX 50%). */
   partialClose?(account: ExchangeAccount, input: PartialCloseInput): Promise<PlaceOrderResult>;
   closePosition(account: ExchangeAccount, symbol: string): Promise<PlaceOrderResult>;
   fetchPositions(account: ExchangeAccount): Promise<PositionSnapshot[]>;

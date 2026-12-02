@@ -1,0 +1,396 @@
+//@version=5
+// TREX Fractal Sniper Pro — Multi-Timeframe (5m / 15m / 1h / 4h)
+// Zero-Lookahead Pre-Arrival Limit Orders based on Saeed Khakestar (TREX 98 + Q&A)
+// Sniper Mechanism:
+//   1. Adaptive Khakestar cATR ([5,10,21,66,132,264] weights [1,1,2,3,5,8]) on Chart & Pattern TF
+//   2. Settlement-to-Main Reversal Pivot (Q&A #583/#1245): Pattern Cover Pivot MUST sweep a prior
+//      same-side Pattern pivot within [0, 1.8] x cATR with >= 0.6 x cATR bounce
+//   3. 1/3 Shibu + Last-Node Engulf (Q&A #1193): Price must travel >= 0.33 x Leg & >= 1.5 x cATR,
+//      close beyond Last Node, and clear Limit Entry before arming
+//   4. 4-Tier MTF Alignment (Chart + Pattern + Structure + Macro) + Pattern/Macro EMA21 Slope
+//   5. Minimum Armed Resting Time (>= 2.0 x Pattern Bars), Buildup Guard & Free-Risk BE
+indicator(
+    "TREX Fractal Sniper Pro",
+    overlay = true,
+    max_labels_count = 300,
+    max_boxes_count = 100,
+    max_lines_count = 200,
+    max_bars_back = 500,
+    explicit_plot_zorder = true)
+
+// ─── 1. TREX Pattern & Stop-Hunt Inputs ─────────────────────────────────────
+legLookback     = input.int(30, "Pattern Leg Lookback", minval = 10, maxval = 60, group = "1. TREX Pattern & Stop-Hunt")
+minLegAtr       = input.float(2.3, "Min Leg x Pattern cATR (3x80% = 2.4)", step = 0.1, group = "1. TREX Pattern & Stop-Hunt")
+awayMinAtr      = input.float(1.5, "Min Away Excursion x Pattern cATR", step = 0.1, group = "1. TREX Pattern & Stop-Hunt")
+shibuMin        = input.float(0.33, "1/3 Shibu Min Leg Ratio", step = 0.05, minval = 0.0, maxval = 0.8, group = "1. TREX Pattern & Stop-Hunt")
+requireStopHunt = input.bool(true, "Require Settlement->Main Pivot Stop-Hunt", group = "1. TREX Pattern & Stop-Hunt")
+shMaxPatBars    = input.int(45, "Stop-Hunt Lookback (Pattern Bars)", minval = 10, maxval = 100, group = "1. TREX Pattern & Stop-Hunt")
+maxSweepAtr     = input.float(1.8, "Max Sweep Depth x Pattern cATR", step = 0.1, group = "1. TREX Pattern & Stop-Hunt")
+minBounceAtr    = input.float(0.6, "Min Bounce Between Pivots x cATR", step = 0.1, group = "1. TREX Pattern & Stop-Hunt")
+reqNodeEngulf   = input.bool(true, "Require Last-Node Engulf Before Arming", group = "1. TREX Pattern & Stop-Hunt")
+needThird       = input.bool(true, "Require Last-Third Cover Close", group = "1. TREX Pattern & Stop-Hunt")
+
+// ─── 2. Pre-Arrival Limit Execution & Sniper Guards ─────────────────────────
+entryShiftAtr   = input.float(0.25, "Limit Sweep Offset x Pattern cATR", step = 0.05, group = "2. Limit Execution & Guards")
+slAtrMult       = input.float(2.00, "Structural Stop x Pattern cATR", step = 0.05, group = "2. Limit Execution & Guards")
+tpR             = input.float(1.15, "Target R-Multiple (1.0 - 1.2R+)", step = 0.05, minval = 1.0, group = "2. Limit Execution & Guards")
+beAtR           = input.float(0.60, "Move Stop to Free-Risk at R", step = 0.05, group = "2. Limit Execution & Guards")
+beLockR         = input.float(0.10, "Free-Risk Lock (+R to Cover Fees)", step = 0.02, group = "2. Limit Execution & Guards")
+minReadyPatBars = input.float(2.0, "Min Armed Resting (Pattern Bars)", step = 0.5, group = "2. Limit Execution & Guards")
+blockBuildup    = input.bool(true, "Block Pre-Break Buildup Against Limit", group = "2. Limit Execution & Guards")
+maxNearPatBars  = input.int(4, "Max Consolidation Pattern Bars Near Limit", minval = 2, maxval = 12, group = "2. Limit Execution & Guards")
+maxEma50Dist    = input.float(3.5, "Max Entry Distance from Pat EMA50 (x cATR, 0=Off)", step = 0.5, group = "2. Limit Execution & Guards")
+maxOrderBars    = input.int(800, "Max Pending Order Lifespan (Chart Bars)", minval = 30, maxval = 1000, group = "2. Limit Execution & Guards")
+minStopPct      = input.float(0.25, "Min Stop % of Price (0 = Auto by TF)", step = 0.02, group = "2. Limit Execution & Guards")
+feePct          = input.float(0.03, "Round-Trip Fee + Spread %", step = 0.01, group = "2. Limit Execution & Guards")
+cooldownBars    = input.int(2, "Cooldown After Fill (Bars)", minval = 0, group = "2. Limit Execution & Guards")
+
+// ─── 3. 4-Tier Multi-Timeframe & Display ────────────────────────────────────
+useMtfAlign     = input.bool(true, "4-Tier MTF Alignment (Chart+Pat+Str+Macro)", group = "3. 4-Tier MTF & Visuals")
+requireMacroMtf = input.bool(true, "Require Macro TF Alignment", group = "3. 4-Tier MTF & Visuals")
+strictMacroMtf  = input.bool(true, "Strict Macro EMA21/50 + Slope", group = "3. 4-Tier MTF & Visuals")
+showBoxes       = input.bool(true, "Show Pre-Arrival Limit Zones", group = "3. 4-Tier MTF & Visuals")
+showTable       = input.bool(true, "Show Live Pending Limit Table", group = "3. 4-Tier MTF & Visuals")
+colLong         = input.color(#10b981, "Long Limit / TP", group = "3. 4-Tier MTF & Visuals")
+colShort        = input.color(#ef4444, "Short Limit / SL", group = "3. 4-Tier MTF & Visuals")
+colLimit        = input.color(#f59e0b, "Armed Pending Limit", group = "3. 4-Tier MTF & Visuals")
+
+// ─── 4. Non-Repainting 4-Tier Fractal Timeframe Mapping ──────────────────────
+patTfOf() =>
+    p = timeframe.period
+    p == "1" or p == "3" ? "15" : p == "5" ? "30" : p == "15" or p == "30" ? "60" : p == "60" or p == "120" ? "240" : p == "240" or p == "180" or p == "360" ? "D" : p == "D" ? "W" : "M"
+
+strTfOf() =>
+    p = timeframe.period
+    p == "1" or p == "3" ? "60" : p == "5" ? "120" : p == "15" or p == "30" ? "240" : p == "60" or p == "120" ? "D" : p == "240" or p == "180" or p == "360" ? "W" : "M"
+
+macTfOf() =>
+    p = timeframe.period
+    p == "1" or p == "3" ? "240" : p == "5" ? "240" : p == "15" or p == "30" ? "D" : p == "60" or p == "120" ? "3D" : p == "240" or p == "180" or p == "360" ? "W" : "M"
+
+patMult = timeframe.in_seconds() <= 300 ? 6 : timeframe.in_seconds() <= 3600 ? 4 : timeframe.in_seconds() <= 14400 ? 4 : 5
+
+// Adaptive Khakestar cATR (ready early without waiting 264 HTF bars)
+catrExpr() =>
+    a5   = ta.atr(5)
+    a10  = ta.atr(10)
+    a21  = ta.atr(21)
+    a66  = ta.atr(66)
+    a132 = ta.atr(132)
+    a264 = ta.atr(264)
+    s = (not na(a5) ? a5 : 0.0) + (not na(a10) ? a10 : 0.0) + (not na(a21) ? a21 * 2.0 : 0.0) + (not na(a66) ? a66 * 3.0 : 0.0) + (not na(a132) ? a132 * 5.0 : 0.0) + (not na(a264) ? a264 * 8.0 : 0.0)
+    w = (not na(a5) ? 1.0 : 0.0) + (not na(a10) ? 1.0 : 0.0) + (not na(a21) ? 2.0 : 0.0) + (not na(a66) ? 3.0 : 0.0) + (not na(a132) ? 5.0 : 0.0) + (not na(a264) ? 8.0 : 0.0)
+    w >= 4.0 ? s / w : na
+
+// Fetch completed Pattern / Structure / Macro HTF data (non-repainting [1] + lookahead_on)
+[pOpen, pHigh, pLow, pClose, pCatr, pEma21, pEma21Prev3, pEma50] = request.security(syminfo.tickerid, patTfOf(), [open[1], high[1], low[1], close[1], catrExpr()[1], ta.ema(close, 21)[1], ta.ema(close, 21)[4], ta.ema(close, 50)[1]], barmerge.gaps_off, barmerge.lookahead_on)
+[pOpen2, pHigh2, pLow2, pClose2, pCatr2, pPrevLow3, pPrevHigh3]    = request.security(syminfo.tickerid, patTfOf(), [open[2], high[2], low[2], close[2], catrExpr()[2], low[3], high[3]], barmerge.gaps_off, barmerge.lookahead_on)
+[sClose, sEma21, sEma50]                                           = request.security(syminfo.tickerid, strTfOf(), [close[1], ta.ema(close, 21)[1], ta.ema(close, 50)[1]], barmerge.gaps_off, barmerge.lookahead_on)
+[mClose, mEma21, mEma21Prev2, mEma50]                              = request.security(syminfo.tickerid, macTfOf(), [close[1], ta.ema(close, 21)[1], ta.ema(close, 21)[3], ta.ema(close, 50)[1]], barmerge.gaps_off, barmerge.lookahead_on)
+
+pTime     = request.security(syminfo.tickerid, patTfOf(), time[1], barmerge.gaps_off, barmerge.lookahead_on)
+newPatBar = ta.change(pTime) != 0
+
+ema21  = ta.ema(close, 21)
+ema50  = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+
+macTolUp = strictMacroMtf ? 1.0 : 0.995
+macTolDn = strictMacroMtf ? 1.0 : 1.005
+
+patLongOk  = not na(pEma50) and pClose > pEma50 and pEma21 > pEma50 and (not na(pEma21Prev3) ? pEma21 > pEma21Prev3 : true)
+patShortOk = not na(pEma50) and pClose < pEma50 and pEma21 < pEma50 and (not na(pEma21Prev3) ? pEma21 < pEma21Prev3 : true)
+strLongOk  = na(sEma50) ? (na(sEma21) or sClose > sEma21) : (sClose > sEma50 and sEma21 > sEma50)
+strShortOk = na(sEma50) ? (na(sEma21) or sClose < sEma21) : (sClose < sEma50 and sEma21 < sEma50)
+macLongOk  = not requireMacroMtf or na(mEma21) or (mClose > mEma21 and (na(mEma50) or mEma21 >= mEma50 * macTolUp) and (not strictMacroMtf or na(mEma21Prev2) or mEma21 > mEma21Prev2))
+macShortOk = not requireMacroMtf or na(mEma21) or (mClose < mEma21 and (na(mEma50) or mEma21 <= mEma50 * macTolDn) and (not strictMacroMtf or na(mEma21Prev2) or mEma21 < mEma21Prev2))
+chtLongOk  = not na(ema200) and close > ema200 and ema50 > ema200 and ema21 >= ema50 * macTolUp
+chtShortOk = not na(ema200) and close < ema200 and ema50 < ema200 and ema21 <= ema50 * macTolDn
+
+htfLongOk  = not useMtfAlign or (patLongOk and strLongOk and macLongOk and chtLongOk)
+htfShortOk = not useMtfAlign or (patShortOk and strShortOk and macShortOk and chtShortOk)
+
+autoMinStopPct = minStopPct > 0 ? minStopPct : timeframe.in_seconds() <= 300 ? 0.14 : timeframe.in_seconds() <= 900 ? 0.16 : timeframe.in_seconds() <= 3600 ? 0.25 : 0.35
+
+// ─── 5. Pattern-TF Settlement-to-Main Cover Pivot Detection ──────────────────
+var int   patSeq       = 0
+var float[] patHighArr = array.new_float()
+var int[]   patHighSeq = array.new_int()
+var float[] patLowArr  = array.new_float()
+var int[]   patLowSeq  = array.new_int()
+var float[] pHisHi     = array.new_float()
+var float[] pHisLo     = array.new_float()
+
+if newPatBar
+    patSeq += 1
+    array.push(pHisHi, pHigh)
+    array.push(pHisLo, pLow)
+    if array.size(pHisHi) > 120
+        array.shift(pHisHi)
+        array.shift(pHisLo)
+
+pRng   = math.max(pHigh - pLow, 1e-10)
+pRng2  = math.max(pHigh2 - pLow2, 1e-10)
+pBody2 = math.abs(pClose2 - pOpen2)
+pUp2   = pHigh2 - math.max(pClose2, pOpen2)
+pDn2   = math.min(pClose2, pOpen2) - pLow2
+
+pIsMasterDn = not na(pCatr2) and (pRng2 / pCatr2 >= 0.80 and pRng2 / pCatr2 <= 1.20) and (pClose2 < pOpen2) and (pBody2 / pRng2 >= 0.75 or pUp2 / pRng2 >= 0.75 or pDn2 / pRng2 >= 0.75)
+pIsMasterUp = not na(pCatr2) and (pRng2 / pCatr2 >= 0.80 and pRng2 / pCatr2 <= 1.20) and (pClose2 > pOpen2) and (pBody2 / pRng2 >= 0.75 or pUp2 / pRng2 >= 0.75 or pDn2 / pRng2 >= 0.75)
+pIsLong2    = not na(pCatr2) and (pRng2 / pCatr2 >= 1.20)
+
+lineBull = pIsMasterDn ? pHigh2 : (pIsLong2 ? pLow2 + pCatr2 : na)
+lineBear = pIsMasterUp ? pLow2  : (pIsLong2 ? pHigh2 - pCatr2 : na)
+
+pSwingHi = ta.highest(high, legLookback * patMult)
+pSwingLo = ta.lowest(low, legLookback * patMult)
+
+rawBullPivot = newPatBar and not na(lineBull) and pClose > lineBull and (not needThird or pClose >= pHigh - pRng / 3.0)
+rawBearPivot = newPatBar and not na(lineBear) and pClose < lineBear and (not needThird or pClose <= pLow  + pRng / 3.0)
+
+checkSweptLow(float curLow, float curA) =>
+    ok = not requireStopHunt
+    if not ok and array.size(patLowArr) > 0 and array.size(pHisHi) > 0
+        hisLen = array.size(pHisHi)
+        for idx = array.size(patLowArr) - 1 to 0
+            pPx  = array.get(patLowArr, idx)
+            pSq  = array.get(patLowSeq, idx)
+            ageP = (patSeq - 1) - pSq
+            swp  = pPx - curLow
+            if swp >= 0 and swp <= maxSweepAtr * curA and ageP >= 3 and ageP <= shMaxPatBars
+                startOff = math.max(0, hisLen - 1 - ageP)
+                bMx = curLow
+                for m = startOff to hisLen - 2
+                    bMx := math.max(bMx, array.get(pHisHi, m))
+                if bMx - pPx >= minBounceAtr * curA
+                    ok := true
+                    break
+    ok
+
+checkSweptHigh(float curHigh, float curA) =>
+    ok = not requireStopHunt
+    if not ok and array.size(patHighArr) > 0 and array.size(pHisLo) > 0
+        hisLen = array.size(pHisLo)
+        for idx = array.size(patHighArr) - 1 to 0
+            pPx  = array.get(patHighArr, idx)
+            pSq  = array.get(patHighSeq, idx)
+            ageP = (patSeq - 1) - pSq
+            swp  = curHigh - pPx
+            if swp >= 0 and swp <= maxSweepAtr * curA and ageP >= 3 and ageP <= shMaxPatBars
+                startOff = math.max(0, hisLen - 1 - ageP)
+                bMn = curHigh
+                for m = startOff to hisLen - 2
+                    bMn := math.min(bMn, array.get(pHisLo, m))
+                if pPx - bMn >= minBounceAtr * curA
+                    ok := true
+                    break
+    ok
+
+bool newPatBullPivot = false
+bool newPatBearPivot = false
+float bullLeg = 0.0
+float bearLeg = 0.0
+
+if rawBullPivot and not na(pCatr2)
+    sweptL = checkSweptLow(pLow2, pCatr2)
+    array.push(patLowArr, pLow2)
+    array.push(patLowSeq, patSeq - 1)
+    if array.size(patLowArr) > 25
+        array.shift(patLowArr)
+        array.shift(patLowSeq)
+    bullLeg := pSwingHi - pLow2
+    if sweptL and bullLeg >= minLegAtr * pCatr2
+        newPatBullPivot := true
+
+if rawBearPivot and not na(pCatr2)
+    sweptH = checkSweptHigh(pHigh2, pCatr2)
+    array.push(patHighArr, pHigh2)
+    array.push(patHighSeq, patSeq - 1)
+    if array.size(patHighArr) > 25
+        array.shift(patHighArr)
+        array.shift(patHighSeq)
+    bearLeg := pHigh2 - pSwingLo
+    if sweptH and bearLeg >= minLegAtr * pCatr2
+        newPatBearPivot := true
+
+// ─── 6. Pre-Arrival Limit Order State Machine (Zero Lookahead) ────────────────
+var float pendEntry    = na
+var float pendSl       = na
+var float pendTp       = na
+var float pendBe       = na
+var float pendRef      = na
+var float pendLeg      = 0.0
+var float pendLastNode = na
+var float pendPatA     = na
+var float pendAway     = 0.0
+var float pendMaxAw    = 0.0
+var bool  pendEngulfed = false
+var int   pendNearCnt  = 0
+var bool  pendReady    = false
+var int   pendReadyBar = 0
+var int   pendDir      = 0
+var int   pendStart    = 0
+var int   lastFill     = -9999
+
+var line  lnEntry    = na
+var line  lnSl       = na
+var line  lnTp       = na
+var label lbOrd      = na
+var box   bxZone     = na
+
+clearVisuals() =>
+    if not na(lnEntry)
+        line.delete(lnEntry)
+    if not na(lnSl)
+        line.delete(lnSl)
+    if not na(lnTp)
+        line.delete(lnTp)
+    if not na(lbOrd)
+        label.delete(lbOrd)
+    if not na(bxZone)
+        box.delete(bxZone)
+
+armedNow  = false
+longFill  = false
+shortFill = false
+
+// Step A: Evaluate EXISTING Pending Limit Order BEFORE arming new one (zero same-bar lookahead)
+if not na(pendEntry)
+    maxLife = math.min(maxOrderBars, patMult * 75)
+    if bar_index - pendStart > maxLife
+        pendEntry := na
+        pendDir := 0
+        clearVisuals()
+    else if not pendReady
+        pendMaxAw := math.max(pendMaxAw, pendDir == 1 ? high - pendRef : pendRef - low)
+        brokenEarly = pendDir == 1 ? close < pendSl : close > pendSl
+        if brokenEarly
+            pendEntry := na
+            pendDir := 0
+            clearVisuals()
+        else
+            if pendMaxAw >= shibuMin * pendLeg and (not reqNodeEngulf or (pendDir == 1 ? close > pendLastNode : close < pendLastNode))
+                pendEngulfed := true
+            clearedEntry = pendDir == 1 ? close > pendEntry + 0.25 * pendPatA : close < pendEntry - 0.25 * pendPatA
+            if pendMaxAw >= pendAway and pendEngulfed and clearedEntry
+                pendReady    := true
+                pendReadyBar := bar_index
+                armedNow     := true
+                if showBoxes
+                    bxZone := box.new(bar_index, math.max(pendEntry, pendSl), bar_index + 35, math.min(pendEntry, pendSl), border_color = color.new(colLimit, 40), border_style = line.style_dashed, bgcolor = color.new(colLimit, 90))
+                lnEntry := line.new(bar_index, pendEntry, bar_index + 35, pendEntry, color = colLimit, width = 2)
+                lnSl    := line.new(bar_index, pendSl,    bar_index + 35, pendSl,    color = colShort, style = line.style_dotted)
+                lnTp    := line.new(bar_index, pendTp,    bar_index + 35, pendTp,    color = colLong,  style = line.style_dashed)
+                lbOrd   := label.new(bar_index + 2, pendEntry, (pendDir == 1 ? "LIMIT BUY " : "LIMIT SELL ") + str.tostring(pendEntry, format.mintick) + " | TP " + str.tostring(tpR, "#.00") + "R", style = label.style_label_left, color = color.new(colLimit, 15), textcolor = color.black, size = size.tiny)
+    else
+        nearEntry = pendDir == 1 ? (low <= pendEntry + 0.6 * pendPatA and low > pendEntry and high < pendEntry + 1.5 * pendPatA) : (high >= pendEntry - 0.6 * pendPatA and high < pendEntry and low > pendEntry - 1.5 * pendPatA)
+        if nearEntry
+            pendNearCnt += 1
+        else if (pendDir == 1 ? close > pendEntry + 1.8 * pendPatA : close < pendEntry - 1.8 * pendPatA)
+            pendNearCnt := 0
+
+        inv       = pendDir == 1 ? low <= pendSl : high >= pendSl
+        tag       = pendDir == 1 ? low <= pendEntry : high >= pendEntry
+        trendOk   = pendDir == 1 ? htfLongOk : htfShortOk
+        buildupOk = not blockBuildup or pendNearCnt < patMult * maxNearPatBars
+        readyAgeOk = bar_index - pendReadyBar >= math.round(patMult * minReadyPatBars)
+        proxOk    = maxEma50Dist <= 0 or (not na(pEma50) and math.abs(pendEntry - pEma50) / math.max(pendPatA, 1e-10) <= maxEma50Dist)
+
+        if tag and not inv and trendOk and buildupOk and readyAgeOk and proxOk and bar_index - lastFill >= cooldownBars
+            longFill  := pendDir == 1
+            shortFill := pendDir == -1
+            lastFill  := bar_index
+            label.new(bar_index, pendEntry, (pendDir == 1 ? "FILLED L " : "FILLED S ") + str.tostring(tpR, "#.00") + "R", style = pendDir == 1 ? label.style_label_up : label.style_label_down, color = color.new(pendDir == 1 ? colLong : colShort, 15), textcolor = color.white, size = size.tiny)
+            pendEntry := na
+            pendDir := 0
+            clearVisuals()
+        else if inv or tag
+            pendEntry := na
+            pendDir := 0
+            clearVisuals()
+        else
+            if not na(lnEntry)
+                line.set_x2(lnEntry, bar_index + 20)
+                line.set_x2(lnSl, bar_index + 20)
+                line.set_x2(lnTp, bar_index + 20)
+                if not na(bxZone)
+                    box.set_right(bxZone, bar_index + 20)
+
+// Step B: Register New Pattern-TF Settlement->Main Sweep Pivot
+if newPatBullPivot
+    e  = pLow2 - entryShiftAtr * pCatr2
+    s  = pLow2 - slAtrMult * pCatr2
+    d  = math.abs(e - s)
+    sp = d / math.max(e, 1e-10) * 100.0
+    fr = feePct / math.max(sp, 1e-6)
+    if sp >= autoMinStopPct and (tpR - fr >= 0.92)
+        clearVisuals()
+        pendEntry    := e
+        pendSl       := s
+        pendTp       := e + tpR * d
+        pendBe       := e + beAtR * d
+        pendRef      := pLow2
+        pendLeg      := bullLeg
+        pendLastNode := math.max(pHigh2, nz(pPrevHigh3, pHigh2))
+        pendPatA     := pCatr2
+        pendAway     := awayMinAtr * pCatr2
+        pendMaxAw    := 0.0
+        pendEngulfed := false
+        pendNearCnt  := 0
+        pendReady    := false
+        pendReadyBar := bar_index
+        pendDir      := 1
+        pendStart    := bar_index
+
+if newPatBearPivot
+    e  = pHigh2 + entryShiftAtr * pCatr2
+    s  = pHigh2 + slAtrMult * pCatr2
+    d  = math.abs(e - s)
+    sp = d / math.max(e, 1e-10) * 100.0
+    fr = feePct / math.max(sp, 1e-6)
+    if sp >= autoMinStopPct and (tpR - fr >= 0.92)
+        clearVisuals()
+        pendEntry    := e
+        pendSl       := s
+        pendTp       := e - tpR * d
+        pendBe       := e - beAtR * d
+        pendRef      := pHigh2
+        pendLeg      := bearLeg
+        pendLastNode := math.min(pLow2, nz(pPrevLow3, pLow2))
+        pendPatA     := pCatr2
+        pendAway     := awayMinAtr * pCatr2
+        pendMaxAw    := 0.0
+        pendEngulfed := false
+        pendNearCnt  := 0
+        pendReady    := false
+        pendReadyBar := bar_index
+        pendDir      := -1
+        pendStart    := bar_index
+
+plotshape(longFill,  title = "Limit Long Filled",  style = shape.triangleup,   location = location.belowbar, color = colLong,  size = size.small)
+plotshape(shortFill, title = "Limit Short Filled", style = shape.triangledown, location = location.abovebar, color = colShort, size = size.small)
+
+plot(pendReady ? pendEntry : na, "Armed Limit Entry", color = color.new(colLimit, 20), style = plot.style_linebr, linewidth = 2)
+plot(pendReady ? pendSl    : na, "Stop Loss (SL)",    color = color.new(colShort, 20), style = plot.style_linebr)
+plot(pendReady ? pendTp    : na, "Take Profit (TP)",  color = color.new(colLong, 20),  style = plot.style_linebr)
+
+alertcondition(armedNow,  title = "TREX Limit Order Armed",        message = "TREX Sniper Pre-Arrival Limit Order armed on chart — set limit order at Entry/SL/TP")
+alertcondition(longFill,  title = "TREX Long Limit Order Filled",  message = "TREX Long Limit Order filled")
+alertcondition(shortFill, title = "TREX Short Limit Order Filled", message = "TREX Short Limit Order filled")
+
+if showTable and barstate.islast
+    var table tbl = table.new(position.top_right, 2, 7, bgcolor = color.new(#0b0f17, 10), border_color = color.new(#334155, 40), border_width = 1)
+    table.cell(tbl, 0, 0, "TREX Sniper Pro", text_color = color.white, text_size = size.small)
+    table.cell(tbl, 1, 0, timeframe.period + " -> " + patTfOf() + " / " + strTfOf() + " / " + macTfOf(), text_color = #94a3b8, text_size = size.tiny)
+    table.cell(tbl, 0, 1, "4-Tier MTF", text_color = #94a3b8, text_size = size.tiny)
+    table.cell(tbl, 1, 1, htfLongOk ? "BULLISH" : htfShortOk ? "BEARISH" : "MIXED / WAIT", text_color = htfLongOk ? colLong : htfShortOk ? colShort : #94a3b8, text_size = size.tiny)
+    table.cell(tbl, 0, 2, "Sniper Guards", text_color = #94a3b8, text_size = size.tiny)
+    table.cell(tbl, 1, 2, (requireStopHunt ? "StopHunt+" : "1stPiv+") + str.tostring(shibuMin, "#.00") + "Shibu", text_color = #38bdf8, text_size = size.tiny)
+    table.cell(tbl, 0, 3, "Limit Order", text_color = #94a3b8, text_size = size.tiny)
+    table.cell(tbl, 1, 3, pendReady ? (pendDir == 1 ? "LIMIT BUY @ " : "LIMIT SELL @ ") + str.tostring(pendEntry, format.mintick) : not na(pendEntry) ? "WATCHING SHIBU/ENGULF" : "NONE", text_color = pendReady ? colLimit : #94a3b8, text_size = size.tiny)
+    table.cell(tbl, 0, 4, "SL / TP", text_color = #94a3b8, text_size = size.tiny)
+    table.cell(tbl, 1, 4, pendReady ? str.tostring(pendSl, format.mintick) + " / " + str.tostring(pendTp, format.mintick) : "—", text_color = color.white, text_size = size.tiny)
+    table.cell(tbl, 0, 5, "Free-Risk", text_color = #94a3b8, text_size = size.tiny)
+    table.cell(tbl, 1, 5, "BE @ +" + str.tostring(beAtR, "#.00") + "R -> +" + str.tostring(beLockR, "#.00") + "R", text_color = #38bdf8, text_size = size.tiny)
+    table.cell(tbl, 0, 6, "Pattern cATR", text_color = #94a3b8, text_size = size.tiny)
+    table.cell(tbl, 1, 6, str.tostring(pCatr, format.mintick), text_color = color.white, text_size = size.tiny)

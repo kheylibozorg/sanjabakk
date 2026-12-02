@@ -346,7 +346,7 @@ function flattenMessage(closed: PlaceOrderResult, why: string, orderId?: string)
 function pxClose(a: number, b: number) {
   if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
   const scale = Math.max(Math.abs(b), Math.abs(a), 1e-9);
-  return Math.abs(a - b) / scale < 0.01;
+  return Math.abs(a - b) / scale < 0.002;
 }
 
 export function filledMetaOf(result: unknown): { fillPrice?: number; filledQty?: number } {

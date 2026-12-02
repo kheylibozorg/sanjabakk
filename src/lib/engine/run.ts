@@ -1,16 +1,15 @@
 import { resample } from "./math.ts";
-import { runReversalEngine } from "./reversal.ts";
-import { runCoilEngine } from "./coil.ts";
-import { runTrexEngine } from "./trex.ts";
+import { runFractalEngine } from "./fractal.ts";
 import { runKetexEngine } from "./ketex.ts";
-import { runShetexEngine } from "./shetex.ts";
+import { runRange2Engine } from "./range2.ts";
+import { runReversalEngine } from "./reversal.ts";
 import {
   SCAN_RULE,
   TF_MS,
   isApexName,
+  isFractalName,
   isKetexName,
-  isShetexName,
-  isTrexName,
+  isRangeName,
   type ArmedSetup,
   type Bar,
   type EngineResult,
@@ -32,22 +31,27 @@ export function runIndicator(
   if (isApexName(name)) {
     return runReversalEngine(bars, tf, name, htfBars, htf2Bars, htfMap);
   }
-  if (isTrexName(name)) {
-    return runTrexEngine(bars, tf, name, htfBars, htf2Bars, htfMap);
+  if (isFractalName(name)) {
+    return runFractalEngine(bars, tf, htfBars, htf2Bars, htfMap);
   }
   if (isKetexName(name)) {
     return runKetexEngine(bars, tf, htfBars, htf2Bars, htfMap);
   }
-  if (isShetexName(name)) {
-    return runShetexEngine(bars, tf, htfBars, htf2Bars, htfMap);
+  if (isRangeName(name)) {
+    return runRange2Engine(bars, tf, htfBars, htf2Bars, htfMap);
   }
-  return runCoilEngine(bars, tf, name, htfBars, htf2Bars, htfMap);
+  return runReversalEngine(bars, tf, "APEX1", htfBars, htf2Bars, htfMap);
 }
 
 /** Drop the still-forming candle. Never slice blindly — at exact close the last row is already closed. */
 export function onlyClosedBars(bars: Bar[], tf: KlineTf, now = Date.now()): Bar[] {
   const ms = TF_MS[tf];
   return bars.filter((b) => Number.isFinite(b.time) && b.time + ms <= now + 2000);
+}
+
+/** Resample closed lower-timeframe bars into strictly closed target-timeframe buckets. */
+export function resampleClosed(bars: Bar[], targetTf: KlineTf, now = Date.now()): Bar[] {
+  return onlyClosedBars(resample(bars, TF_MS[targetTf]), targetTf, now);
 }
 
 export function scanBarClosed(

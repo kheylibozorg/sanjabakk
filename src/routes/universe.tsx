@@ -77,7 +77,19 @@ function Page() {
             </tr>
           </thead>
           <tbody>
-            {data.universe.map((a, i) => {
+            {data.universe.map(
+              (
+                a: {
+                  symbol: string;
+                  base: string;
+                  name: string;
+                  market_cap_usd: number;
+                  volume_24h_usd: number;
+                  max_leverage: number;
+                  venue_symbol?: string | null;
+                },
+                i: number,
+              ) => {
               const lev = Number(a.max_leverage) || 0;
               const pct = capitalPctForLeverage(
                 lev,

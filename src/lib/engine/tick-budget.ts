@@ -59,12 +59,12 @@ export function splitQueueKlineKeys(opts: {
   function addOrderKeys(symbol: string, rawTf: string, target: string[], indicator?: string) {
     const tf: Timeframe = rawTf in TF_MS ? (rawTf as Timeframe) : "5m";
     const extras =
-      tf === "5m" || tf === "15m"
+      tf === "5m"
         ? indicator === "KETEX"
           ? ["4h", "1d"]
           : ["4h"]
-        : tf === "4h"
-          ? ["1w"]
+        : tf === "15m"
+          ? ["1d"]
           : [];
     for (const k of [
       `${symbol}|${tf}`,

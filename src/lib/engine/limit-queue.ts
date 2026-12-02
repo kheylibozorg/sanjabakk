@@ -128,9 +128,8 @@ export type LimitEvaluation =
 /**
  * Evaluates a queued limit order strictly according to each engine's native rules:
  * - SL breach before fill -> "sl engulfed"
- * - HALC openGapGuard: if bar opens beyond entry, skip fill (expires at TTL=1 so fresh bar setup replaces)
  * - Fill when low <= entry (long) or high >= entry (short)
- * - Front-run check (APEX2 5m frontRunR=1.2) or cancelOnTp check (APEX15/APEX2/HVES/TREX12)
+ * - Front-run check (APEX2 5m frontRunR=1.2) or cancelOnTp check (APEX15 / APEX2 / KETEX TP1)
  * - TTL expiry at ftcWait bars
  * - Indicator disarm / unlock check (`currentArmed` is null when disarmed)
  */
@@ -204,7 +203,8 @@ export function evaluatePendingLimit(opts: {
     }
 
     if (order.cancelOnTp) {
-      const targetWithoutRtp = order.side === "long" ? bar.high >= order.tp : bar.low <= order.tp;
+      const cancelTarget = order.tp1 && order.tp1 > 0 ? order.tp1 : order.tp;
+      const targetWithoutRtp = order.side === "long" ? bar.high >= cancelTarget : bar.low <= cancelTarget;
       if (targetWithoutRtp) {
         return {
           action: "cancel",

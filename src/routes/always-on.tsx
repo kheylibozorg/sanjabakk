@@ -332,7 +332,20 @@ DESK_URL = "${deskUrl}"
       <div className="mt-6 rounded-lg border border-border bg-surface p-4">
         <h2 className="text-sm font-medium">Scan log</h2>
         <ul className="mt-3 grid gap-2 text-sm">
-          {data.scans.map((c, i) => (
+          {data.scans.map(
+            (
+              c: {
+                ts: string;
+                source: string | null;
+                scanned: number;
+                signals: number;
+                opened: number;
+                closed: number;
+                duration_ms: number;
+                note: string | null;
+              },
+              i: number,
+            ) => (
             <li key={i} className="flex flex-wrap justify-between gap-2 border-b border-border/60 py-2 font-mono text-xs">
               <span className="text-subtle">{timeAgo(c.ts, locale)}</span>
               <span className="text-muted">{c.source || "manual"}</span>

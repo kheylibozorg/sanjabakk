@@ -3,7 +3,7 @@ import { z } from "zod";
 import { FALLBACK_UNIVERSE, filterByMinCap, minCapUsd, looksLikeFallbackUniverse } from "@/lib/market/universe";
 import { fetchKlinesCached } from "@/lib/market/klines";
 import { clearListedCache } from "@/lib/market/venues";
-import { onlyClosedBars, runIndicator } from "@/lib/engine/run";
+import { onlyClosedBars, resampleClosed, runIndicator } from "@/lib/engine/run";
 import { SCAN_RULE, type IndicatorName, type Timeframe, type VenueId } from "@/lib/engine/types";
 import {
   cancelLimitOrder,
@@ -447,17 +447,32 @@ export const probeBtc = createServerFn({ method: "GET" }).handler(async () => {
   const settings = await getSettings();
   const venue = bookVenue(settings.venue);
   const tf: Timeframe = "15m";
-  const raw = await fetchKlinesCached("BTCUSDT", tf, 500, venue);
-  const bars = onlyClosedBars(raw, tf);
-  const [htfRaw, htf2Raw, htf1dRaw] = await Promise.all([
+  const nowMs = Date.now();
+  const [m5Raw, raw, htfRaw, htf2Raw, htf1dRaw] = await Promise.all([
+    fetchKlinesCached("BTCUSDT", "5m", 1500, venue),
+    fetchKlinesCached("BTCUSDT", tf, 500, venue),
     fetchKlinesCached("BTCUSDT", "1h", 320, venue),
     fetchKlinesCached("BTCUSDT", "4h", 320, venue),
-    fetchKlinesCached("BTCUSDT", "1d", 320, venue),
+    fetchKlinesCached("BTCUSDT", "1d", 500, venue),
   ]);
-  const htf = onlyClosedBars(htfRaw, "1h");
-  const htf2 = onlyClosedBars(htf2Raw, "4h");
-  const htf1d = onlyClosedBars(htf1dRaw, "1d");
-  const htfMap = { "15m": bars, "1h": htf, "4h": htf2, "1d": htf1d };
+  const m5 = onlyClosedBars(m5Raw, "5m", nowMs);
+  const bars = onlyClosedBars(raw, tf, nowMs);
+  const htf = onlyClosedBars(htfRaw, "1h", nowMs);
+  const htf2 = onlyClosedBars(htf2Raw, "4h", nowMs);
+  const htf1d = onlyClosedBars(htf1dRaw, "1d", nowMs);
+  const htfMap = {
+    "5m": m5,
+    "15m": bars,
+    "20m": resampleClosed(m5, "20m", nowMs),
+    "30m": resampleClosed(m5, "30m", nowMs),
+    "80m": resampleClosed(m5, "80m", nowMs),
+    "1h": htf,
+    "2h": resampleClosed(m5, "2h", nowMs),
+    "4h": htf2,
+    "1d": htf1d,
+    "3d": resampleClosed(htf1d, "3d", nowMs),
+    "4d": resampleClosed(htf1d, "4d", nowMs),
+  };
   const engines = [];
   for (const name of SCAN_RULE[tf]) {
     const res = runIndicator(bars, tf, name as IndicatorName, htf, htf2, htfMap);

@@ -45,8 +45,8 @@ function Page() {
       <h1 className="font-display text-3xl tracking-tight">{t.signals}</h1>
       <p className="mt-2 max-w-2xl text-sm text-muted">
         {locale === "fa"
-          ? "یازده موتور لیمیت بومی: APEX 1R / 1.5R / 2R، چهار کویل HALCYON (Aegis دوطرفه، Vesper، Orion، Coil)، TREX 1.0R و 1.2R، KETEX 2.2R و SHETEX — هر کدام با قوانین بومی خودشان روی کندل بسته."
-          : "Eleven native limit-only engines: APEX 1R / 1.5R / 2R, four HALCYON coils (Dual Aegis, Vesper, Orion, Coil), TREX 1.0R & 1.2R, KETEX 2.2R, and SHETEX — strict per-engine rules on closed bars."}
+          ? "شش موتور لیمیت بومی: APEX 1R / 1.5R / 2R، TREX Fractal 1.15R، KETEX 2.0R و Range 2 1.75R — هر کدام با قوانین بومی خودشان روی کندل بسته."
+          : "Six native limit-only engines: APEX 1R / 1.5R / 2R, TREX Fractal 1.15R, KETEX 2.0R, and Range 2 1.75R — strict per-engine rules on closed bars."}
       </p>
       <div className="mt-6 rounded-lg border border-border bg-surface p-4 shadow-panel">
         <h2 className="mb-3 text-sm font-medium">{t.limitQueue}</h2>

@@ -3,27 +3,20 @@ import { describe, it } from "node:test";
 import {
   clearTfSideForSide,
   countArmed,
-  countPhasesArmed,
   countSidesArmed,
   isEngineOn,
-  isEntryPhaseAllowed,
-  isPhaseOn,
   isSideOn,
   parseEngineGates,
-  parseEntryPhaseMode,
   parseMarginMode,
-  parsePhaseGates,
   parseSideGates,
   parseTfSideGates,
   scanNames,
   serializeEngineGates,
   setAllEngines,
-  setAllPhases,
   setAllSides,
   setEngineCol,
   setEngineGate,
   setEngineRow,
-  setPhaseGate,
   setSideGate,
   setTfSideGate,
 } from "./engine-gates.ts";
@@ -36,7 +29,7 @@ describe("engine gates", () => {
     assert.deepEqual(parseEngineGates("{}"), {});
     assert.equal(isEngineOn({}, "APEX1", "5m"), true);
     assert.deepEqual(scanNames("15m", {}), SCAN_RULE["15m"]);
-    assert.equal(countArmed({}).on, 44);
+    assert.equal(countArmed({}).on, 24);
   });
 
   it("mutes one indicator on one timeframe and keeps SCAN_RULE order", () => {
@@ -50,10 +43,10 @@ describe("engine gates", () => {
   });
 
   it("row / column / all-off mute without inventing unknown keys", () => {
-    const row = setEngineRow({}, "HALC", false);
+    const row = setEngineRow({}, "RANGE2", false);
     for (const tf of ["5m", "15m", "1h", "4h"] as const) {
-      assert.equal(isEngineOn(row, "HALC", tf), false);
-      assert.equal(isEngineOn(row, "HAEG", tf), true);
+      assert.equal(isEngineOn(row, "RANGE2", tf), false);
+      assert.equal(isEngineOn(row, "APEX1", tf), true);
     }
     const col = setEngineCol({}, "4h", false);
     assert.equal(isEngineOn(col, "KETEX", "4h"), false);
@@ -64,13 +57,13 @@ describe("engine gates", () => {
   });
 
   it("round-trips compact JSON and ignores junk keys", () => {
-    const gates = setEngineGate(setEngineGate({}, "SHETEX", "1h", false), "TREX1", "5m", false);
+    const gates = setEngineGate(setEngineGate({}, "RANGE2", "1h", false), "TREX_FRACTAL", "5m", false);
     const raw = serializeEngineGates(gates);
     assert.equal(raw.includes("true"), false);
     const again = parseEngineGates(raw);
-    assert.equal(isEngineOn(again, "SHETEX", "1h"), false);
-    assert.equal(isEngineOn(again, "TREX1", "5m"), false);
-    assert.equal(isEngineOn(again, "TREX1", "15m"), true);
+    assert.equal(isEngineOn(again, "RANGE2", "1h"), false);
+    assert.equal(isEngineOn(again, "TREX_FRACTAL", "5m"), false);
+    assert.equal(isEngineOn(again, "TREX_FRACTAL", "15m"), true);
     const junk = parseEngineGates('{"NOPE":{"5m":false},"APEX1":{"9m":false,"5m":"off","15m":false}}');
     assert.equal(isEngineOn(junk, "APEX1", "5m"), true);
     assert.equal(isEngineOn(junk, "APEX1", "15m"), false);
@@ -81,8 +74,8 @@ describe("engine gates", () => {
     assert.deepEqual(parseSideGates("{}"), {});
     assert.equal(isSideOn({}, "APEX1", "long"), true);
     assert.equal(isSideOn({}, "APEX1", "short"), true);
-    assert.equal(countSidesArmed({}).longOn, 11);
-    assert.equal(countSidesArmed({}).shortOn, 11);
+    assert.equal(countSidesArmed({}).longOn, 6);
+    assert.equal(countSidesArmed({}).shortOn, 6);
   });
 
   it("mutes one engine short without touching its long or other engines", () => {
@@ -95,25 +88,25 @@ describe("engine gates", () => {
   it("all-long / all-short bulk mute keeps the other side", () => {
     const noShort = setAllSides({}, "short", false);
     assert.equal(countSidesArmed(noShort).shortOn, 0);
-    assert.equal(countSidesArmed(noShort).longOn, 11);
+    assert.equal(countSidesArmed(noShort).longOn, 6);
     assert.equal(isSideOn(noShort, "KETEX", "short"), false);
     assert.equal(isSideOn(noShort, "KETEX", "long"), true);
     const noLong = setAllSides(noShort, "long", false);
     assert.equal(countSidesArmed(noLong).longOn, 0);
     const back = setAllSides(noLong, "short", true);
-    assert.equal(isSideOn(back, "SHETEX", "short"), true);
-    assert.equal(isSideOn(back, "SHETEX", "long"), false);
+    assert.equal(isSideOn(back, "RANGE2", "short"), true);
+    assert.equal(isSideOn(back, "RANGE2", "long"), false);
   });
 
   it("round-trips sides next to timeframe mutes and ignores junk", () => {
-    const gates = setEngineGate({}, "TREX1", "5m", false);
-    const sides = setSideGate({}, "HALC", "long", false);
+    const gates = setEngineGate({}, "TREX_FRACTAL", "5m", false);
+    const sides = setSideGate({}, "RANGE2", "long", false);
     const raw = serializeEngineGates(gates, sides);
     assert.equal(raw.includes("true"), false);
-    assert.equal(parseEngineGates(raw)["TREX1"]?.["5m"], false);
-    assert.equal(isSideOn(parseSideGates(raw), "HALC", "long"), false);
-    assert.equal(isSideOn(parseSideGates(raw), "HALC", "short"), true);
-    assert.equal(isEngineOn(parseEngineGates(raw), "HALC", "5m"), true);
+    assert.equal(parseEngineGates(raw)["TREX_FRACTAL"]?.["5m"], false);
+    assert.equal(isSideOn(parseSideGates(raw), "RANGE2", "long"), false);
+    assert.equal(isSideOn(parseSideGates(raw), "RANGE2", "short"), true);
+    assert.equal(isEngineOn(parseEngineGates(raw), "RANGE2", "5m"), true);
     const junk = parseSideGates('{"_sides":{"NOPE":{"long":false},"APEX1":{"long":false,"mid":false,"short":"off"}}}');
     assert.equal(isSideOn(junk, "APEX1", "long"), false);
     assert.equal(isSideOn(junk, "APEX1", "short"), true);
@@ -137,8 +130,8 @@ describe("engine gates", () => {
   });
 
   it("round-trips per-timeframe sides in compact JSON and ignores invalid entries", () => {
-    const gates = setEngineGate({}, "TREX1", "4h", false);
-    const sides = setSideGate({}, "HALC", "long", false);
+    const gates = setEngineGate({}, "TREX_FRACTAL", "4h", false);
+    const sides = setSideGate({}, "RANGE2", "long", false);
     const tfSides = setTfSideGate(setTfSideGate({}, "APEX1", "15m", "short", false), "KETEX", "1h", "long", false);
     const raw = serializeEngineGates(gates, sides, tfSides);
     assert.equal(raw.includes("true"), false);
@@ -147,9 +140,9 @@ describe("engine gates", () => {
     const parsedSides = parseSideGates(raw);
     const parsedTfSides = parseTfSideGates(raw);
 
-    assert.equal(isEngineOn(parsedGates, "TREX1", "4h"), false);
+    assert.equal(isEngineOn(parsedGates, "TREX_FRACTAL", "4h"), false);
     assert.equal(isEngineOn(parsedGates, "APEX1", "15m"), true);
-    assert.equal(isSideOn(parsedSides, "HALC", "long", "15m", parsedTfSides), false);
+    assert.equal(isSideOn(parsedSides, "RANGE2", "long", "15m", parsedTfSides), false);
     assert.equal(isSideOn(parsedSides, "APEX1", "short", "15m", parsedTfSides), false);
     assert.equal(isSideOn(parsedSides, "APEX1", "long", "15m", parsedTfSides), true);
     assert.equal(isSideOn(parsedSides, "APEX1", "short", "5m", parsedTfSides), true);
@@ -163,42 +156,10 @@ describe("engine gates", () => {
     assert.equal(isSideOn({}, "NOPE", "short", "15m", junk), true);
   });
 
-  it("parses entry_phase_mode and margin_mode with safe defaults", () => {
-    assert.equal(parseEntryPhaseMode(null), "both");
-    assert.equal(parseEntryPhaseMode("pre_arm"), "pre_arm");
-    assert.equal(parseEntryPhaseMode("pre-arm"), "pre_arm");
-    assert.equal(parseEntryPhaseMode("armed"), "armed");
-    assert.equal(parseEntryPhaseMode("other"), "both");
-
+  it("parses margin_mode with safe defaults", () => {
     assert.equal(parseMarginMode(null), "cross");
     assert.equal(parseMarginMode("cross"), "cross");
     assert.equal(parseMarginMode("isolated"), "isolated");
     assert.equal(parseMarginMode("weird"), "cross");
-  });
-
-  it("supports per-engine pre-arm & armed FTC phase gates + global phase mode", () => {
-    assert.equal(countPhasesArmed({}).preArmOn, 11);
-    assert.equal(countPhasesArmed({}).armedOn, 11);
-    assert.equal(isPhaseOn({}, "APEX1", "pre-arm"), true);
-    assert.equal(isPhaseOn({}, "APEX1", "armed"), true);
-
-    const phases = setPhaseGate(setAllPhases({}, "pre-arm", false), "APEX1", "pre-arm", true);
-    assert.equal(isPhaseOn(phases, "APEX1", "pre-arm"), true);
-    assert.equal(isPhaseOn(phases, "APEX2", "pre-arm"), false);
-    assert.equal(isPhaseOn(phases, "APEX2", "armed"), true);
-
-    assert.equal(isEntryPhaseAllowed("both", phases, "APEX1", "pre-arm"), true);
-    assert.equal(isEntryPhaseAllowed("both", phases, "APEX2", "pre-arm"), false);
-    assert.equal(isEntryPhaseAllowed("armed", phases, "APEX1", "pre-arm"), false);
-    assert.equal(isEntryPhaseAllowed("armed", phases, "APEX2", "armed"), true);
-    assert.equal(isEntryPhaseAllowed("pre_arm", phases, "APEX1", "armed"), false);
-    assert.equal(isEntryPhaseAllowed("pre_arm", phases, "APEX1", "pre-arm"), true);
-
-    const raw = serializeEngineGates({}, {}, {}, phases);
-    assert.equal(raw.includes("true"), false);
-    const reparsed = parsePhaseGates(raw);
-    assert.equal(isPhaseOn(reparsed, "APEX1", "pre-arm"), true);
-    assert.equal(isPhaseOn(reparsed, "APEX2", "pre-arm"), false);
-    assert.equal(isPhaseOn(reparsed, "APEX2", "armed"), true);
   });
 });

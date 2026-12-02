@@ -15,7 +15,7 @@ export const Route = createRootRoute({
       { name: "theme-color", content: "#090a0c" },
       {
         name: "description",
-        content: "Mechanical APEX 1R / 1.5R / 2R plus HALCYON coils, TREX 1.0R / 1.2R, KETEX 2.2R and SHETEX 1.8R autotrader. Paper and live, 5m / 15m / 1h / 4h.",
+        content: "Mechanical APEX 1R / 1.5R / 2R, TREX Fractal 1.15R, KETEX 2.0R (1R->BE->2R), and Range 2 1.75R autotrader. Paper and live, 5m / 15m / 1h / 4h.",
       },
     ],
     links: [

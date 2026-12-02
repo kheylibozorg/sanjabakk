@@ -83,16 +83,16 @@ describe("analyzeBacktest", () => {
       t({ side: "short", pnlR: -1, reason: "sl", indicator: "APEX1", timeframe: "15m", i: 0 }),
       t({ side: "short", pnlR: -1, reason: "sl", indicator: "APEX1", timeframe: "15m", i: 1 }),
       t({ side: "short", pnlR: -1, reason: "sl", indicator: "APEX1", timeframe: "15m", i: 2 }),
-      t({ side: "long", pnlR: 1.5, reason: "tp", indicator: "TREX1", timeframe: "1h", i: 3 }),
-      t({ side: "long", pnlR: 1.2, reason: "tp", indicator: "TREX1", timeframe: "1h", i: 4 }),
-      t({ side: "long", pnlR: 0.1, reason: "be", indicator: "TREX1", timeframe: "1h", scratch: true, noProfit: false, i: 5 }),
+      t({ side: "long", pnlR: 1.5, reason: "tp", indicator: "TREX_FRACTAL", timeframe: "1h", i: 3 }),
+      t({ side: "long", pnlR: 1.2, reason: "tp", indicator: "TREX_FRACTAL", timeframe: "1h", i: 4 }),
+      t({ side: "long", pnlR: 0.1, reason: "be", indicator: "TREX_FRACTAL", timeframe: "1h", scratch: true, noProfit: false, i: 5 }),
       t({ side: "long", pnlR: 0.05, reason: "be", indicator: "KETEX", timeframe: "5m", scratch: true, noProfit: false, i: 6 }),
       t({ side: "long", pnlR: -0.2, reason: "be", indicator: "KETEX", timeframe: "5m", i: 7 }),
     ];
     const a = analyzeBacktest(rows);
     assert.ok(a.byCombo.some((s) => s.key === "APEX1 · 15m · short" && s.slPct === 100));
     assert.ok(a.findings.some((f) => f.kind === "combo_sl_heavy" && f.extra === "APEX1 · 15m · short"));
-    assert.ok(a.findings.some((f) => f.kind === "combo_strong" && f.extra === "TREX1 · 1h · long"));
+    assert.ok(a.findings.some((f) => f.kind === "combo_strong" && f.extra === "TREX_FRACTAL · 1h · long"));
     assert.ok(a.findings.some((f) => f.kind === "combo_dead"));
     const ketex = a.byCombo.find((s) => s.key.includes("KETEX"));
     assert.ok(ketex && ketex.deadPct >= 50);
@@ -181,7 +181,7 @@ describe("journalToAnalyzed + authenticity", () => {
       venue: "paper",
       symbol: "SOLUSDT",
       timeframe: "5m",
-      indicator: "TREX1",
+      indicator: "TREX_FRACTAL",
       side: "long",
       entry: 178.42,
       sl: 176.91,
@@ -230,7 +230,7 @@ describe("journalToAnalyzed + authenticity", () => {
       mae_r: null,
       mfe_r: null,
       bars_held: null,
-      signal_reason: "HALC box · bar close",
+      signal_reason: "Range 2 sweep · bar close",
     } as JournalTrade;
 
     const analyzed = journalToAnalyzed([feeLossBe, liqRow, trimRow]);
@@ -261,7 +261,7 @@ describe("journalToAnalyzed + authenticity", () => {
       indicator: "APEX1",
       side: "long",
       entry: 108420,
-      signal_reason: "APEX 1R FTC long · 15m · stop floor held",
+      signal_reason: "APEX 1R FTC long · 15m · limit fill",
       exchange_order_id: null,
     };
     const realBot = {
@@ -279,8 +279,8 @@ describe("journalToAnalyzed + authenticity", () => {
     const funnel = analyzeLimitFunnel([
       { id: 1, mode: "paper", venue: "paper", symbol: "BTCUSDT", timeframe: "15m", indicator: "APEX1", side: "long", status: "filled", reason: "Pre-arm FTC limit" },
       { id: 2, mode: "paper", venue: "paper", symbol: "ETHUSDT", timeframe: "15m", indicator: "APEX1", side: "short", status: "cancelled", cancel_reason: "pattern failed", reason: "Pre-arm FTC limit" },
-      { id: 3, mode: "paper", venue: "paper", symbol: "SOLUSDT", timeframe: "1h", indicator: "HALC", side: "long", status: "pending", reason: "HALC box FTC" },
-      { id: 4, mode: "paper", venue: "paper", symbol: "DOGEUSDT", timeframe: "15m", indicator: "TREX1", side: "long", status: "filled", reason: "TREX 1.0R FTC limit" },
+      { id: 3, mode: "paper", venue: "paper", symbol: "SOLUSDT", timeframe: "1h", indicator: "RANGE2", side: "long", status: "pending", reason: "Range 2 sweep limit" },
+      { id: 4, mode: "paper", venue: "paper", symbol: "DOGEUSDT", timeframe: "15m", indicator: "TREX_FRACTAL", side: "long", status: "filled", reason: "TREX Fractal FTC limit" },
     ]);
     assert.equal(funnel.all.total, 4);
     assert.equal(funnel.preArm.filled, 1);

@@ -206,7 +206,7 @@ function posLong(p: OurbitPos) {
 
 function pxClose(a: number, b: number) {
   if (!Number.isFinite(a) || !Number.isFinite(b) || b === 0) return Math.abs(a - b) < 1e-8;
-  return Math.abs(a - b) / Math.abs(b) < 0.015;
+  return Math.abs(a - b) / Math.abs(b) < 0.002;
 }
 
 function sameOurbitSymbol(a: unknown, b: unknown) {

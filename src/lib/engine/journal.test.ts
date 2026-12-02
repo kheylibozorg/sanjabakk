@@ -67,9 +67,9 @@ describe("analyzeJournal", () => {
 
   it("filterJournal slices by indicator, symbol, mode, and entryOrigin", () => {
     const rows = [
-      trade({ id: 1, symbol: "ETHUSDT", indicator: "HALC", mode: "paper", signal_reason: "Pre-arm FTC limit · FTC limit fill" }),
+      trade({ id: 1, symbol: "ETHUSDT", indicator: "RANGE2", mode: "paper", signal_reason: "Pre-arm FTC limit · FTC limit fill" }),
       trade({ id: 2, symbol: "BTCUSDT", indicator: "APEX1", mode: "live", signal_reason: "APEX 1R FTC long · FTC limit fill" }),
-      trade({ id: 3, symbol: "SOLUSDT", indicator: "TREX1", mode: "paper", signal_reason: "TREX 1.0R long · bar close" }),
+      trade({ id: 3, symbol: "SOLUSDT", indicator: "TREX_FRACTAL", mode: "paper", signal_reason: "TREX Fractal 1.15R long · bar close" }),
     ];
     const eth = filterJournal(rows, { symbol: "eth" });
     assert.equal(eth.length, 1);

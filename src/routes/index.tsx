@@ -72,7 +72,7 @@ function Home() {
     setAutoTrimExcess(s.autoTrimExcess ?? false);
   }, [s.capitalPct, s.capitalBase, s.scanBatch, s.maxPositions, s.htfMaxPositions, s.minLeverage, s.maxLeverage, s.stackLevCount, s.stackLevCap, s.levSizeTiers, s.minMarketCapUsd, s.marginMode, s.safeLimitMode, s.maxLimitQueue, s.autoTrimExcess]);
   const pnl = Number(data.stats.pnl);
-  const curve = data.equity.map((e) => ({
+  const curve = data.equity.map((e: { ts: string; equity_usd: number }) => ({
     t: new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     equity: Number(e.equity_usd),
   }));
@@ -315,74 +315,31 @@ function Home() {
           ))}
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 md:grid-cols-3">
           {[
             {
-              k: "0.85–0.95R",
-              name: "Aegis",
-              fa: "کویل فشرده دوطرفه (لانگ + شورت همزمان) · سوئیپ لبه باکس + خروج زمانی",
-              en: "Dual-side compression coil (simultaneous Long + Short limits) · box edge sweep + time-stop",
+              k: "1.15R · BE@0.6R",
+              name: "TREX Fractal",
+              fa: "سوئیپ شکار استاپ MTF با cATR تطبیقی (30m/2h/4h، 1h/4h/1d، 4h/1d/3d) · ورود ۰.۲۵ و استاپ ۲.۰ cATR · BE در ۰.۶R به +۰.۱R",
+              en: "MTF adaptive cATR stop-hunt sweep (30m/2h/4h, 1h/4h/1d, 4h/1d/3d) · 0.25 entry / 2.0 SL cATR · BE @ +0.60R to +0.10R",
             },
             {
-              k: "0.85–0.95R",
-              name: "Vesper",
-              fa: "باکس قفل‌شده + لیمیت ۰.۵ cATR پشت لبه · اعتبار ۲۰ کندل · خروج زمانی ۷۲ کندل",
-              en: "Locked box + 0.50 cATR sweep limit · 20 bar TTL · 72 bar time-stop",
+              k: "1R->BE->2R",
+              name: "KETEX MTF",
+              fa: "پولبک ۷۲٪ FTC بعد از تأیید کلوز + هم‌جهتی HTF (20m/80m/1d، 1h/4h/1d، 1d/4d) · ۵۰٪ بسته در ۱R + انتقال به +۰.۰۸٪ · ابطال با TP1 · اعتبار ۱۱ کندل",
+              en: "72% FTC limit after rejection close + HTF alignment · 50% off @ 1.0R + BE +0.08% -> 2.0R · cancels if TP1 hits first · 11 bar TTL",
             },
             {
-              k: "Box R:R",
-              name: "Orion",
-              fa: "کویل فیلترشده با تایم بالاتر · اعتبار ۱۸ کندل · خروج زمانی ۵۲ کندل",
-              en: "HTF-filtered coil · 18 bar TTL · 52 bar time-stop",
-            },
-            {
-              k: "TP1 + TP2",
-              name: "Coil",
-              fa: "لیمیت ۱کندلی بدون حالت (آپدیت/لغو هر کندل) · گارد Gap · TP1 ۰.۴۵R (۷۰٪ + BE)",
-              en: "Stateless 1-bar replace limit · open-gap guard · TP1 +0.45R (70% + BE) & TP2",
+              k: "1.75R",
+              name: "Range 2",
+              fa: "باکس فشرده ADX/CHOP/Squeeze (حالت پیوت Strict) · لیمیت سوئیپ ۰.۳۶ cATR در تست دوم لبه باکس · استاپ ۰.۷۵ cATR · اعتبار ۱۴ کندل",
+              en: "Locked ADX/CHOP/Squeeze range box (Strict pivot) · Touch #2 0.36 cATR sweep limit · 0.75 cATR stop · 14 bar TTL",
             },
           ].map((p) => (
             <article key={p.name} className="rounded-lg border border-border bg-surface p-4 shadow-panel">
               <div className="flex items-baseline justify-between gap-2">
                 <h2 className="font-display text-xl tracking-tight">{p.name}</h2>
-                <span className="font-mono text-xs text-muted">{p.k}</span>
-              </div>
-              <p className="mt-2 text-xs leading-relaxed text-muted">{locale === "fa" ? p.fa : p.en}</p>
-            </article>
-          ))}
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {[
-            {
-              k: "1.0R",
-              name: "TREX 1.0R",
-              fa: "پولبک BB + RSI + EMA200 · لیمیت عمق ۰.۳۰ · بدون BE · اعتبار ۸ کندل",
-              en: "BB + RSI + EMA200 pullback · 0.30 depth limit · no BE · 8 bar TTL",
-            },
-            {
-              k: "1.2R",
-              name: "TREX 1.2R",
-              fa: "روند EMA50/200/400 + گارد ضداسپایک + RSI 36/64 · لغو روی TP/SL · اعتبار ۱۲ کندل",
-              en: "EMA50/200/400 trend + anti-spike + RSI 36/64 · cancel on TP/SL · 12 bar TTL",
-            },
-            {
-              k: "TP1 + 2.2R",
-              name: "KETEX",
-              fa: "FRESH-BOS (اعتبار ۹۰ کندل) / REV2 / 2B (۱۴ کندل) · TP1 ۰.۶۴R (۴۰٪ + BE) · TP2 ۲.۲R",
-              en: "FRESH-BOS (90 bar TTL) / REV2 / 2B (14 bars) · TP1 +0.64R (40% + BE) · TP2 2.2R",
-            },
-            {
-              k: "1.6–2.0R",
-              name: "SHETEX",
-              fa: "عمق ۱۶–۲۰٪ FTC + هم‌جهتی HTF EMA50 · BE روی +۰.۰۵R در +۰.۸۵/۱.۰R · تایم‌استاپ ۱۵۰ کندل",
-              en: "16–20% FTC depth + HTF EMA50 · BE +0.05R @ +0.85/1.0R · 150 bar time-stop",
-            },
-          ].map((p) => (
-            <article key={p.k} className="rounded-lg border border-border bg-surface p-4 shadow-panel">
-              <div className="flex items-baseline justify-between gap-2">
-                <h2 className="font-display text-xl tracking-tight">{p.name}</h2>
-                <span className="font-mono text-xs text-muted">{p.k}</span>
+                <span className="font-mono text-xs text-long">{p.k}</span>
               </div>
               <p className="mt-2 text-xs leading-relaxed text-muted">{locale === "fa" ? p.fa : p.en}</p>
             </article>
@@ -401,7 +358,7 @@ function Home() {
             hint={[
               `max ${s.maxPositions}`,
               Number(s.htfMaxPositions) > 0
-                ? `1h/4h ${countHtfOpen(data.open.map((p) => p.timeframe))}/${s.htfMaxPositions}`
+                ? `1h/4h ${countHtfOpen(data.open.map((p: { timeframe: string }) => p.timeframe))}/${s.htfMaxPositions}`
                 : "",
               data.pendingLimits?.length ? `${locale === "fa" ? "صرافی" : "venue"} ${data.pendingLimits.length}` : "",
               data.watchLimits?.length ? `${locale === "fa" ? "کمین" : "watch"} ${data.watchLimits.length}` : "",
@@ -506,7 +463,9 @@ function Home() {
               {(() => {
                 const userCap = Math.min(200, Math.max(1, Math.round(Number(maxLev) || 200)));
                 const userMin = Math.min(userCap, Math.max(1, Math.round(Number(minLev) || 1)));
-                const btc = data.universe.find((a) => a.base === "BTC") ?? data.universe[0];
+                const btc =
+                  data.universe.find((a: { base: string; max_leverage: number }) => a.base === "BTC") ??
+                  data.universe[0];
                 const venueLev = Number(btc?.max_leverage) || 25;
                 const lev = Math.min(userCap, venueLev);
                 const capN = capitalPctForLeverage(venueLev, Number(capital) || DEFAULT_CAPITAL_PCT, tiers);
@@ -896,7 +855,7 @@ function Home() {
             </div>
           </div>
           <LimitOrdersTable
-            rows={(data.recentLimits ?? []).filter((r) =>
+            rows={(data.recentLimits ?? []).filter((r: Parameters<typeof LimitOrdersTable>[0]["rows"][number]) =>
               queueFilter === "all" ? true : r.status === queueFilter,
             )}
             empty={t.noLimits}

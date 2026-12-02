@@ -33,19 +33,18 @@ test("resolveEffectiveQueueCap honors safeLimitMode vs user maxLimitQueue", () =
   );
 });
 
-test("resolveSmartLimitTtlBars bounds 1h/4h auto TTL while preserving custom overrides", () => {
-  assert.equal(resolveSmartLimitTtlBars("4h", 0, 8), 3);
-  assert.equal(resolveSmartLimitTtlBars("1h", 0, 8), 5);
-  assert.equal(resolveSmartLimitTtlBars("15m", 0, 8), 8);
-  assert.equal(resolveSmartLimitTtlBars("4h", 10, 8), 10);
+test("resolveSmartLimitTtlBars preserves exact engine-native wait bars across all timeframes", () => {
+  assert.equal(resolveSmartLimitTtlBars("4h", 0, 8), 8);
+  assert.equal(resolveSmartLimitTtlBars("1h", 0, 12), 12);
+  assert.equal(resolveSmartLimitTtlBars("15m", 0, 11), 11);
+  assert.equal(resolveSmartLimitTtlBars("5m", 0, 300), 300);
+  assert.equal(resolveSmartLimitTtlBars("4h", 10, 14), 14);
 });
 
-test("shouldStageInWatchQueue keeps distant 1h/4h Pre-Arm in bot watch and promotes hot-zone & Armed", () => {
-  assert.equal(shouldStageInWatchQueue({ timeframe: "4h", phase: "pre-arm", distanceAtr: 2.1 }), true);
-  assert.equal(shouldStageInWatchQueue({ timeframe: "1h", phase: "pre-arm", distanceAtr: 1.4 }), true);
-  assert.equal(shouldStageInWatchQueue({ timeframe: "4h", phase: "pre-arm", distanceAtr: 0.9 }), false);
-  assert.equal(shouldStageInWatchQueue({ timeframe: "4h", phase: "armed", distanceAtr: 2.5 }), false);
-  assert.equal(shouldStageInWatchQueue({ timeframe: "5m", phase: "pre-arm", distanceAtr: 2.0 }), false);
+test("shouldStageInWatchQueue lets all 6 engines emit confirmed limits directly", () => {
+  assert.equal(shouldStageInWatchQueue({ timeframe: "4h", distanceAtr: 2.1 }), false);
+  assert.equal(shouldStageInWatchQueue({ timeframe: "1h", distanceAtr: 1.4 }), false);
+  assert.equal(shouldStageInWatchQueue({ timeframe: "5m", distanceAtr: 2.0 }), false);
 });
 
 test("approachDistanceAtr normalizes distance to entry", () => {
@@ -53,7 +52,7 @@ test("approachDistanceAtr normalizes distance to entry", () => {
   assert.equal(approachDistanceAtr({ entry: 100, currentPrice: 100, atr: 2 }), 0);
 });
 
-test("rankQueueCandidates orders Armed and closer setups ahead of distant Pre-Arm and deduplicates coins", () => {
+test("rankQueueCandidates orders closer / faster setups first and deduplicates coin:side", () => {
   const ranked = rankQueueCandidates([
     {
       symbol: "ETHUSDT",
@@ -61,7 +60,6 @@ test("rankQueueCandidates orders Armed and closer setups ahead of distant Pre-Ar
       timeframe: "1h",
       indicator: "APEX1",
       side: "long",
-      phase: "pre-arm",
       distanceAtr: 2.4,
       rr: 2.0,
     },
@@ -69,11 +67,10 @@ test("rankQueueCandidates orders Armed and closer setups ahead of distant Pre-Ar
       symbol: "SOLUSDT",
       coin: "SOL",
       timeframe: "5m",
-      indicator: "HALC",
+      indicator: "RANGE2",
       side: "short",
-      phase: "pre-arm",
       distanceAtr: 0.3,
-      rr: 1.0,
+      rr: 1.75,
     },
     {
       symbol: "BTCUSDT",
@@ -81,29 +78,27 @@ test("rankQueueCandidates orders Armed and closer setups ahead of distant Pre-Ar
       timeframe: "15m",
       indicator: "APEX1",
       side: "long",
-      phase: "armed",
       distanceAtr: 0.6,
-      rr: 1.0,
+      rr: 1.1,
     },
     {
       symbol: "BTCUSDT",
       coin: "BTC",
       timeframe: "4h",
-      indicator: "SHETEX",
+      indicator: "TREX_FRACTAL",
       side: "long",
-      phase: "pre-arm",
       distanceAtr: 1.8,
-      rr: 1.8,
+      rr: 1.15,
     },
   ]);
 
   assert.equal(ranked.length, 3);
-  assert.equal(ranked[0]?.coin, "BTC");
-  assert.equal(ranked[1]?.coin, "SOL");
+  assert.equal(ranked[0]?.coin, "SOL");
+  assert.equal(ranked[1]?.coin, "BTC");
   assert.equal(ranked[2]?.coin, "ETH");
 });
 
-test("pickSwapVictim evicts farthest Pre-Arm when faster setup arrives and protects Armed setups", () => {
+test("pickSwapVictim evicts farthest active limit when much closer setup arrives and respects htfAtCap", () => {
   const victim = pickSwapVictim({
     incoming: {
       symbol: "SOLUSDT",
@@ -111,38 +106,36 @@ test("pickSwapVictim evicts farthest Pre-Arm when faster setup arrives and prote
       timeframe: "5m",
       indicator: "APEX1",
       side: "short",
-      phase: "pre-arm",
       distanceAtr: 0.25,
-      rr: 1.0,
+      rr: 1.1,
     },
     activePending: [
-      { id: 1, symbol: "BTCUSDT", coin: "BTC", timeframe: "15m", phase: "armed", distanceAtr: 2.0 },
-      { id: 2, symbol: "ETHUSDT", coin: "ETH", timeframe: "15m", phase: "pre-arm", distanceAtr: 0.7 },
-      { id: 3, symbol: "AVAXUSDT", coin: "AVAX", timeframe: "1h", phase: "pre-arm", distanceAtr: 1.4 },
+      { id: 1, symbol: "BTCUSDT", coin: "BTC", timeframe: "15m", distanceAtr: 2.0 },
+      { id: 2, symbol: "ETHUSDT", coin: "ETH", timeframe: "15m", distanceAtr: 0.7 },
+      { id: 3, symbol: "AVAXUSDT", coin: "AVAX", timeframe: "1h", distanceAtr: 1.6 },
     ],
     htfMaxPositions: 4,
     htfOpenCount: 0,
     htfPendingCount: 1,
   });
-  assert.equal(victim?.id, 3);
+  assert.equal(victim?.id, 1);
 
-  const noVictimAgainstArmed = pickSwapVictim({
+  const noVictimWhenClose = pickSwapVictim({
     incoming: {
       symbol: "SOLUSDT",
       coin: "SOL",
       timeframe: "5m",
-      indicator: "APEX1",
+      indicator: "KETEX",
       side: "short",
-      phase: "pre-arm",
-      distanceAtr: 0.2,
-      rr: 1.0,
+      distanceAtr: 1.1,
+      rr: 2.0,
     },
     activePending: [
-      { id: 1, symbol: "BTCUSDT", coin: "BTC", timeframe: "15m", phase: "armed", distanceAtr: 2.0 },
+      { id: 1, symbol: "BTCUSDT", coin: "BTC", timeframe: "15m", distanceAtr: 2.0 },
     ],
     htfMaxPositions: 4,
     htfOpenCount: 0,
     htfPendingCount: 0,
   });
-  assert.equal(noVictimAgainstArmed, null);
+  assert.equal(noVictimWhenClose, null);
 });

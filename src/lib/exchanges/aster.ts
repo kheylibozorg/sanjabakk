@@ -1149,7 +1149,7 @@ export const asterAdapter: ExchangeAdapter = {
       let slPrice: number | undefined;
       let tpPrice: number | undefined;
       const matchesTarget = (px: number, want: number) =>
-        !(want > 0) || (px > 0 && Math.abs(px - want) / Math.max(1e-12, want) <= 0.015);
+        !(want > 0) || (px > 0 && Math.abs(px - want) / Math.max(1e-12, want) <= 0.002);
       for (const o of opens) {
         const typ = `${o.type ?? ""} ${o.origType ?? ""}`.toUpperCase();
         const cid = String(o.clientOrderId ?? "").toLowerCase();

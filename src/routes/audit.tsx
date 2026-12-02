@@ -106,8 +106,8 @@ function ProbePanel({ fa }: { fa: boolean }) {
       ) : (
         <p>
           {fa
-            ? "کندل‌های بسته‌شدهٔ بیت‌کوین از بایننس/استر می‌آید و هر ۱۱ موتور جدید روی همان سری اجرا می‌شود. اگر جدول پر شود، موتور عملیاتی است."
-            : "Closed BTC perps candles from Binance/Aster, then all eleven updated engines on the same series. A filled table means the engines are operational."}
+            ? "کندل‌های بسته‌شدهٔ بیت‌کوین از بایننس/استر می‌آید و هر ۶ موتور جدید روی همان سری (به‌همراه تایم‌فریم‌های بازنمونه‌گیری‌شده) اجرا می‌شود. اگر جدول پر شود، موتور عملیاتی است."
+            : "Closed BTC perps candles from Binance/Aster (with resampled HTFs), then all six updated engines on the same series. A filled table means the engines are operational."}
         </p>
       )}
     </div>
@@ -123,8 +123,8 @@ function Page() {
       <h1 className="font-display text-3xl tracking-tight">{fa ? "ممیزی ربات" : "Bot audit"}</h1>
       <p className="mt-2 max-w-2xl text-sm text-muted">
         {fa
-          ? "مقایسهٔ خط‌به‌خط یازده موتور جدید با قوانین PineScript هر موتور و نحوهٔ اجرای لیمیت ربات."
-          : "Line-by-line summary of the eleven updated PineScript engines and the bot's strict limit-only execution."}
+          ? "مقایسهٔ خط‌به‌خط شش موتور جدید با قوانین PineScript هر موتور و نحوهٔ اجرای لیمیت ربات."
+          : "Line-by-line summary of the six updated PineScript engines and the bot's strict limit-only execution."}
       </p>
 
       <div className="mt-6 grid gap-4">
@@ -136,19 +136,19 @@ function Page() {
         >
           <p>
             {fa
-              ? "همهٔ ۱۱ موتور فقط با سفارش لیمیت بومی خودشان وارد می‌شوند. ربات هیچ کف استاپ/تارگت، محدودیت TTL مصنوعی یا پیش‌لیمیت مصنوعی اضافه نمی‌کند."
-              : "All 11 engines enter exclusively via their own native limit prices. The bot never injects extra SL/TP floors, artificial TTL caps, or synthetic pre-arm overrides."}
+              ? "همهٔ ۶ موتور فقط با سفارش لیمیت بومی خودشان وارد می‌شوند. ربات هیچ کف استاپ/تارگت، محدودیت TTL مصنوعی یا پیش‌لیمیت مصنوعی اضافه نمی‌کند."
+              : "All 6 engines enter exclusively via their own native limit prices. The bot never injects extra SL/TP floors, artificial TTL caps, or synthetic overrides."}
           </p>
           <ul className="grid list-disc gap-1 ps-5">
             <li>
               {fa
-                ? "هر تیک همهٔ کندل‌های ۵دقیقهٔ بسته‌شدهٔ بعد از ورود را به‌ترتیب زمانی می‌پیماید تا TP1، انتقال BE، SL، TP2 و خروج زمانی دقیقاً به ترتیب رخداد واقعی ثبت شوند."
-                : "Each tick walks every closed 5m bar chronologically from entry so TP1 partial closes, BE moves, SL, TP2, and Time-Stop exits execute in exact historical order."}
+                ? "هر تیک همهٔ کندل‌های ۵دقیقهٔ بسته‌شدهٔ بعد از ورود را به‌ترتیب زمانی می‌پیماید تا TP1، انتقال BE، SL و TP2 دقیقاً به ترتیب رخداد واقعی ثبت شوند."
+                : "Each tick walks every closed 5m bar chronologically from entry so TP1 partial closes, BE moves, SL, and TP2 exits execute in exact historical order."}
             </li>
             <li>
               {fa
-                ? "پر شدن لیمیت، ابطال روی TP (فقط برای موتورهایی که در قوانین خودشان این شرط را دارند)، گارد Front-Run ۱.۲R (APEX2 5m)، گارد Gap و آپدیت هر کندل HALC دقیقاً طبق فایل هر موتور انجام می‌شود."
-                : "Limit fills, cancel-on-TP (only where specified by the engine), APEX2 5m 1.2R front-run invalidation, HALC open-gap guard, and 1-bar replace match each engine's spec."}
+                ? "پر شدن لیمیت، ابطال روی TP/TP1 (فقط برای APEX 1.5R، APEX 2R و KETEX)، گارد Front-Run ۱.۲R (APEX2 5m)، ابطال پویای فرکتال/باکس (TREX Fractal و Range 2) و بازنمونه‌گیری تایم‌فریم‌های غیربومی (20m/30m/80m/2h/3d/4d) دقیقاً طبق فایل هر موتور انجام می‌شود."
+                : "Limit fills, cancel-on-TP/TP1 (APEX 1.5R, APEX 2R, KETEX TP1), APEX2 5m 1.2R front-run invalidation, live invalidation (TREX Fractal / Range 2), and resampled MTFs (20m/30m/80m/2h/3d/4d) match each engine's spec."}
             </li>
             <li>
               {fa
@@ -160,7 +160,7 @@ function Page() {
 
         <Card
           n="02"
-          title={fa ? "مشخصات یازده موتور جدید" : "Eleven updated engine specs"}
+          title={fa ? "مشخصات شش موتور جدید" : "Six updated engine specs"}
           tone="ok"
           toneLabel={fa ? "پورت وفادار ۱:۱" : "Strict 1:1 port"}
         >
@@ -172,23 +172,18 @@ function Page() {
             </li>
             <li>
               {fa
-                ? "HALCYON (Aegis / Vesper / Orion / Coil): Aegis دوطرفه همزمان (لانگ + شورت) روی یک کویل؛ Vesper لیمیت ۰.۵ cATR سوئیپ + ۲۰ کندل اعتبار + تایم‌استاپ ۷۲ کندل؛ Orion با فیلتر HTF و تایم‌استاپ ۵۲ کندل؛ Coil بدون حالت ۱کندلی با گارد Gap و TP1 +0.45R (۷۰٪ بسته + BE)."
-                : "HALCYON (Aegis / Vesper / Orion / Coil): Aegis allows concurrent Dual Long+Short coil limits; Vesper places 0.50 cATR sweep limits (20b TTL, 72b hold); Orion filters via HTF (18b TTL, 52b hold); Coil refreshes every bar with open-gap guard and TP1 +0.45R (70% close + BE)."}
+                ? "TREX Fractal (1.15R): تشخیص سوئیپ شکار استاپ در تایم الگوی MTF (30m/2h/4h برای ۵م، 1h/4h/1d برای ۱۵م، 4h/1d/3d برای ۱س، 1d/1w برای ۴س) با cATR تطبیقی، ورود 0.25 و استاپ 2.0 cATR، تارگت ۱.۱۵R و انتقال BE در ۰.۶۰R به +۰.۱۰R."
+                : "TREX Fractal (1.15R): MTF stop-hunt sweep detection (30m/2h/4h on 5m, 1h/4h/1d on 15m, 4h/1d/3d on 1h, 1d/1w on 4h) with adaptive cATR, 0.25 entry / 2.0 SL cATR, 1.15R TP, and BE move @ +0.60R to +0.10R."}
             </li>
             <li>
               {fa
-                ? "TREX 1.0R و 1.2R: پولبک BB + RSI + EMA200 (1.0R عمق ۰.۳۰، اعتبار ۸ کندل) و روند EMA50/200/400 + ضداسپایک + RSI 36/64 (1.2R لغو روی TP/SL، اعتبار ۱۲ کندل) — هر دو بدون BE."
-                : "TREX 1.0R & 1.2R: BB + RSI + EMA200 pullback (1.0R, 0.30 depth, 8b TTL) and EMA50/200/400 + anti-spike + RSI 36/64 (1.2R, cancel on TP/SL, 12b TTL) — both without BE."}
+                ? "KETEX MTF (1R->BE->2R): فیلتر سه‌لایهٔ MTF (20m/80m/1d برای ۵م، 1h/4h/1d برای ۱۵م، 4h/1d برای ۱س، 1d/4d برای ۴س)، ورود پولبک ۷۲٪ FTC بعد از تأیید کلوز، اعتبار ۱۱ کندل، ابطال در صورت رسیدن به TP1 پیش از پر شدن، خروج ۵۰٪ در ۱.۰R + انتقال استاپ به +۰.۰۸٪ و TP2 روی ۲.۰R."
+                : "KETEX MTF (1R->BE->2R): 3-layer MTF filter (20m/80m/1d on 5m, 1h/4h/1d on 15m, 4h/1d on 1h, 1d/4d on 4h), 72% FTC limit after rejection close, 11-bar TTL, cancel if TP1 hits before fill, 50% partial close @ 1.0R + BE (+0.08%) -> 2.0R."}
             </li>
             <li>
               {fa
-                ? "KETEX 2.2R: ستاپ‌های FRESH-BOS (اعتبار ۹۰ کندل)، REV2 و 2B-REV (اعتبار ۱۴ کندل) با TP1 +0.64R (۴۰٪ بسته + BE) و TP2 2.2R."
-                : "KETEX 2.2R: FRESH-BOS (90-bar TTL), REV2, and 2B-REV (14-bar TTL) with TP1 +0.64R (40% close + BE) and TP2 2.2R."}
-            </li>
-            <li>
-              {fa
-                ? "SHETEX 1.8R: عمق ۱۶–۲۰٪ هسته پیوت با هم‌جهتی HTF EMA50، انتقال استاپ به Entry ± 0.05R پس از +0.85R (5m) یا +1.0R، تارگت ۱.۶R–۲.۰R و Time-Stop حدود ۱۵۰ کندل."
-                : "SHETEX 1.8R: 16–20% FTC depth with HTF EMA50 alignment, BE move to Entry ± 0.05R at +0.85R (5m) or +1.0R, adaptive 1.6R–2.0R target, and ~150-bar Time-Stop."}
+                ? "Range 2 (1.75R): باکس فشرده ADX/CHOP/Squeeze با پیوت Strict (minAge=2، oppPivFrac=0.40)، لیمیت سوئیپ ۰.۳۶ cATR در تست دوم لبه باکس، استاپ ۰.۷۵ cATR، تارگت ۱.۷۵R و اعتبار ۱۴ کندل."
+                : "Range 2 (1.75R): ADX/CHOP/Squeeze locked compression box with Strict pivots, Touch #2 0.36 cATR sweep limit, 0.75 cATR stop, 1.75R TP, and 14-bar TTL."}
             </li>
           </ul>
         </Card>
@@ -207,8 +202,8 @@ function Page() {
           <ul className="grid list-disc gap-1 ps-5">
             <li>
               {fa
-                ? "از دکمهٔ پایین برای پروب BTC 15m استفاده کن — اگر جدول پر شود، هر ۱۱ موتور جدید روی داده واقعی اجرا شده‌اند."
-                : "Use the BTC 15m probe below — a filled table means all 11 updated engines ran on live candles."}
+                ? "از دکمهٔ پایین برای پروب BTC 15m استفاده کن — اگر جدول پر شود، هر ۶ موتور جدید روی داده واقعی اجرا شده‌اند."
+                : "Use the BTC 15m probe below — a filled table means all 6 updated engines ran on live candles."}
             </li>
             <li>
               {fa ? (
@@ -235,17 +230,15 @@ function Page() {
 
         <Card
           n="04"
-          title={fa ? "TP، BE و خروج زمانی" : "TP, BE & Time-Stop"}
+          title={fa ? "TP، BE و ابطال بومی" : "TP, BE & Native Rules"}
           tone="ok"
           toneLabel={fa ? "بومی هر موتور" : "Per-engine native"}
         >
           <pre className="overflow-x-auto rounded-sm bg-bg-elev p-3 font-mono text-xs text-fg" dir="ltr">
             {`APEX 1R / 1.5R / 2R    1.0–1.1R / 1.5R / 2.0R · no BE · APEX2 5m 1.2R front-run
-HAEG / HVES / HORI      0.85–0.95R / box cap · HAEG Dual Long+Short · Time-Stop 52–72b
-HALC (Coil v2)          1-bar replace · gap guard · TP1 +0.45R (70% -> BE) · TP2
-TREX 1.0R / 1.2R        1.0R / 1.2R · no BE · TTL 8b / 12b
-KETEX                   TP1 +0.64R (40% -> BE) · TP2 2.2R · TTL 90b (BOS) / 14b (REV)
-SHETEX                  BE +0.05R @ +0.85R(5m)/+1.0R · TP 1.6–2.0R · Time-Stop ~150b
+TREX_FRACTAL            1.15R · BE @ +0.60R -> +0.10R · MTF adaptive cATR
+KETEX                   TP1 +1.0R (50% -> BE +0.08%) · TP2 2.0R · cancel on TP1 · TTL 11b
+RANGE2                  1.75R · no BE · Strict box Touch #2 0.36 cATR sweep · TTL 14b
 same-bar SL+TP → SL`}
           </pre>
         </Card>

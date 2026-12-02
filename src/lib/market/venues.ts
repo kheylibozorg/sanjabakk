@@ -20,7 +20,7 @@ export type { ListedMarket };
 
 export { barFromBinanceRow, barFromHlCandle, barFromLighterCandle, barsFromOurbitKline, klineWindow, sortBars };
 
-const LIGHTER_TF: Record<KlineTf, string | null> = {
+const LIGHTER_TF: Partial<Record<KlineTf, string | null>> = {
   "5m": "5m",
   "15m": "15m",
   "1h": "1h",
@@ -174,6 +174,16 @@ export async function fetchVenueKlines(
   tf: KlineTf,
   limit = 360,
 ): Promise<Bar[]> {
+  if (tf === "20m" || tf === "30m" || tf === "80m" || tf === "2h") {
+    const mult = Math.max(1, Math.round(TF_MS[tf] / TF_MS["5m"]));
+    const raw = await fetchVenueKlines(venue, symbol, "5m", Math.min(5000, Math.max(1500, limit * mult)));
+    return resample(raw, TF_MS[tf]).slice(-limit);
+  }
+  if (tf === "3d" || tf === "4d") {
+    const mult = Math.max(1, Math.round(TF_MS[tf] / TF_MS["1d"]));
+    const raw = await fetchVenueKlines(venue, symbol, "1d", Math.min(1500, Math.max(500, limit * mult)));
+    return resample(raw, TF_MS[tf]).slice(-limit);
+  }
   if (venue === "hyperliquid") return fetchHyperliquidKlines(symbol, tf, limit);
   if (venue === "lighter") return fetchLighterKlines(symbol, tf, limit);
   if (venue === "aster") return fetchAsterKlines(symbol, tf, limit);

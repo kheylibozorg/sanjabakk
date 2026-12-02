@@ -16,10 +16,9 @@ export type TfSideGates = Partial<Record<IndicatorName, Partial<Record<Timeframe
 
 export const ENGINE_FAMILIES: { id: string; label: string; names: IndicatorName[] }[] = [
   { id: "apex", label: "APEX", names: ["APEX1", "APEX15", "APEX2"] },
-  { id: "halcyon", label: "HALCYON", names: ["HAEG", "HVES", "HORI", "HALC"] },
-  { id: "trex", label: "TREX", names: ["TREX1", "TREX12"] },
+  { id: "fractal", label: "TREX Fractal", names: ["TREX_FRACTAL"] },
   { id: "ketex", label: "KETEX", names: ["KETEX"] },
-  { id: "shetex", label: "SHETEX", names: ["SHETEX"] },
+  { id: "range", label: "Range", names: ["RANGE2"] },
 ];
 
 const NAME_SET = new Set<string>(ALL_INDICATORS);

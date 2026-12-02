@@ -55,7 +55,7 @@ export function approachDistanceAtr(opts: {
 }
 
 /**
- * All 11 engines emit confirmed limit orders directly — never demote them to bot-watch unless venue slots are full.
+ * All 6 engines emit confirmed limit orders directly — never demote them to bot-watch unless venue slots are full.
  */
 export function shouldStageInWatchQueue(_opts: {
   timeframe: Timeframe;
@@ -96,7 +96,7 @@ export function compareQueuePriority(a: ScoredQueueCandidate, b: ScoredQueueCand
 }
 
 /**
- * Deduplicates per coin+side (preserving HAEG Dual Long+Short setups) and sorts fastest-first.
+ * Deduplicates per coin+side and sorts fastest-first.
  */
 export function rankQueueCandidates<T extends ScoredQueueCandidate>(items: T[]): T[] {
   const bestByKey = new Map<string, T>();

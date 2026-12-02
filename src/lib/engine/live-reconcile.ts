@@ -353,7 +353,7 @@ export function isProtectionMatched(opts: {
 }): boolean {
   const { side, entry, wantSl, wantTp, prot } = opts;
   if (!prot || prot.unknown || !prot.onVenue || !prot.hasSl || !prot.hasTp) return false;
-  const tol = opts.tolFrac ?? 0.01;
+  const tol = opts.tolFrac ?? 0.002;
   if (prot.slPrice != null && prot.slPrice > 0) {
     if (!validSideStop(side, entry, prot.slPrice) || nearEntryPx(entry, prot.slPrice)) return false;
     if (wantSl > 0 && Math.abs(prot.slPrice - wantSl) / Math.max(1e-12, wantSl) > tol) return false;

@@ -276,6 +276,53 @@ export function customAtr(high: number[], low: number[], close: number[]): numbe
   return out;
 }
 
+/** Adaptive Khakestar cATR (`catrExpr()` in TREX Fractal): uses available lengths once weight >= 4.0. */
+export function adaptiveCatr(high: number[], low: number[], close: number[]): number[] {
+  const a5 = atr(high, low, close, 5);
+  const a10 = atr(high, low, close, 10);
+  const a21 = atr(high, low, close, 21);
+  const a66 = atr(high, low, close, 66);
+  const a132 = atr(high, low, close, 132);
+  const a264 = atr(high, low, close, 264);
+  const out = new Array<number>(high.length).fill(NaN);
+  for (let i = 0; i < high.length; i++) {
+    let s = 0;
+    let w = 0;
+    const v5 = a5[i]!;
+    const v10 = a10[i]!;
+    const v21 = a21[i]!;
+    const v66 = a66[i]!;
+    const v132 = a132[i]!;
+    const v264 = a264[i]!;
+    if (Number.isFinite(v5)) {
+      s += v5;
+      w += 1;
+    }
+    if (Number.isFinite(v10)) {
+      s += v10;
+      w += 1;
+    }
+    if (Number.isFinite(v21)) {
+      s += v21 * 2;
+      w += 2;
+    }
+    if (Number.isFinite(v66)) {
+      s += v66 * 3;
+      w += 3;
+    }
+    if (Number.isFinite(v132)) {
+      s += v132 * 5;
+      w += 5;
+    }
+    if (Number.isFinite(v264)) {
+      s += v264 * 8;
+      w += 8;
+    }
+    out[i] = w >= 4.0 ? s / w : NaN;
+  }
+  return out;
+}
+
 /** Choppiness Index (100 * log10(sum(TR, len) / (highest(H, len) - lowest(L, len))) / log10(len)). */
 export function chop(high: number[], low: number[], close: number[], length = 14): number[] {
   const n = high.length;

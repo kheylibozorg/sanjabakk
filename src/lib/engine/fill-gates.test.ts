@@ -36,7 +36,7 @@ describe("fill gates — one coin, one candle, one fill", () => {
     assert.equal(skip, "already in symbol");
   });
 
-  it("blocks TREX / SHETEX on the same 15m bar after the first engine filled — even if that trade already hit SL", () => {
+  it("blocks subsequent engines on the same 15m bar after the first engine filled — even if that trade already hit SL", () => {
     const bar = barFillKey("FLORKUSDT", "15m", 1_700_000_000_000);
     const filledBars = new Set([bar]);
     const skip = skipFill({

@@ -1,369 +1,76 @@
-import { customAtr, ema, highest, htfAt, htfAtIndex, lowest, resample } from "./math.ts";
+import {
+  atr,
+  customAtr,
+  ema,
+  highest,
+  htfAtIndex,
+  lowest,
+  resample,
+  rsi,
+} from "./math.ts";
 import {
   TF_MS,
-  WARMUP,
   type ArmedSetup,
   type Bar,
   type EngineResult,
   type HtfMap,
   type KlineTf,
-  type Side,
   type Signal,
   type Timeframe,
 } from "./types.ts";
 
-const EPS = 1e-10;
+// Exact defaults from trex_mtf__ketex_pro_v4.txt ("Dual-TP (1R->BE->2R)")
+const RR = 2.0;
+const TP1_R = 1.0;
+const TP1_WEIGHT = 0.5;
+const RETRACE_PCT = 0.72;
+const LIM_WAIT_BARS = 11;
+const FEE_BE_MULT = 0.08 / 100.0; // +0.08% fee buffer on entry for BE SL
 
-function getHtfBars(bars: Bar[], tf: Timeframe, targetTf: KlineTf, htfMap?: HtfMap, directBars?: Bar[]): Bar[] {
-  if (directBars && directBars.length > 10) return directBars;
+const LEG_LOOKBACK = 40;
+const LTF_MIN_LEG_ATR = 2.35;
+const HTF_MIN_LEG_ATR = 2.1;
+const LTF_BAND_ATR = 0.8;
+const HTF_BAND_ATR = 0.98;
+const MIN_AWAY_ATR = 1.0;
+const MIN_ROOM_MULT = 1.7;
+const FTC_WAIT = 9;
+const COOLDOWN_BARS = 18;
+const MIN_DEEP_FTC = 0.04;
+const MAX_DEEP_FTC = 0.65;
+
+const USE_DUAL_HTF = true;
+const USE_HTF2_EMA55 = true;
+const USE_DAILY_ON_LTF = true;
+const USE_EMA_STACK = true;
+const MAX_HTF1_RSI = 82.0;
+const MAX_ATR_RATIO = 1.85;
+const MAX_E84_DIST = 9.0;
+const CLOSE_LOC_MIN = 0.55;
+const SL_ATR_HTF = 0.95;
+const SL_ATR_LTF = 1.25;
+const HTF_STOP_FLOOR = 0.45;
+
+function ketexTfs(tf: Timeframe): { htf1: KlineTf; htf2: KlineTf } {
+  if (tf === "5m") return { htf1: "20m", htf2: "80m" };
+  if (tf === "15m") return { htf1: "1h", htf2: "4h" };
+  if (tf === "1h") return { htf1: "4h", htf2: "1d" };
+  return { htf1: "1d", htf2: "4d" };
+}
+
+function getTfBars(
+  bars: Bar[],
+  targetTf: KlineTf,
+  explicit?: Bar[],
+  htfMap?: HtfMap,
+): Bar[] {
   const fromMap = htfMap?.[targetTf];
-  if (fromMap && fromMap.length > 10) return fromMap;
-  if (targetTf === tf) return bars;
+  if (fromMap && fromMap.length) return fromMap;
+  if (explicit && explicit.length) return explicit;
   return resample(bars, TF_MS[targetTf]);
 }
 
-type KetexBarOut = {
-  dir: number;
-  entry: number;
-  sl: number;
-  type: number; // 1=REV2, 2=2B_REV, 3=FRESH
-  emaL: boolean;
-  emaS: boolean;
-};
-
-function biasTfFor(tf: KlineTf): KlineTf {
-  if (tf === "5m" || tf === "15m" || tf === "1h") return "4h";
-  if (tf === "4h") return "1d";
-  return "1w";
-}
-
-function runKetexCore(
-  tfBars: Bar[],
-  tfName: KlineTf,
-  useFreshMode: boolean,
-  allTfBars: Bar[],
-  htfMap?: HtfMap,
-): KetexBarOut[] {
-  const n = tfBars.length;
-  const out: KetexBarOut[] = new Array(n);
-  if (!n) return out;
-
-  const legLookback = 40;
-  const minLegAtr = 2.6;
-  const maxRevCoverBr = 0.55;
-  const revSlAtr = 0.5;
-  const revFtcFrac = 0.45;
-  const minRoomR = 1.8;
-  const needBos = true;
-  const bosLookback = 5;
-  const minLaunchAtr = 2.3;
-  const freshEntryPos = 0.45;
-  const freshSlAtr = 1.0;
-  const freshMaxAge = 90;
-
-  const high = tfBars.map((b) => b.high);
-  const low = tfBars.map((b) => b.low);
-  const open = tfBars.map((b) => b.open);
-  const close = tfBars.map((b) => b.close);
-
-  const catr = customAtr(high, low, close);
-  const ema84 = ema(close, 84);
-  const ema200 = ema(close, 200);
-  const swingHiRaw = highest(high, bosLookback);
-  const swingLoRaw = lowest(low, bosLookback);
-
-  const bTf = biasTfFor(tfName);
-  const biasBars =
-    bTf === tfName
-      ? tfBars
-      : htfMap?.[bTf] && htfMap[bTf]!.length > 10
-        ? htfMap[bTf]!
-        : resample(allTfBars, TF_MS[bTf]);
-  const biasTimes = biasBars.map((b) => b.time);
-  const biasClose = biasBars.map((b) => b.close);
-  const biasEma21 = ema(biasClose, 21);
-  const biasMs = TF_MS[bTf];
-
-  const resPx: number[] = [];
-  const resAtr: number[] = [];
-  const resBar: number[] = [];
-  const supPx: number[] = [];
-  const supAtr: number[] = [];
-  const supBar: number[] = [];
-
-  type FreshZone = {
-    ext: number;
-    entry: number;
-    sl: number;
-    atr: number;
-    bosRef: number;
-    dir: number;
-    bar: number;
-    away: number;
-    armed: boolean;
-  };
-  const freshZones: FreshZone[] = [];
-
-  for (let i = 0; i < n; i++) {
-    const bar = tfBars[i]!;
-    const c = bar.close;
-    const h = bar.high;
-    const l = bar.low;
-    const o = bar.open;
-    const a = catr[i]!;
-    const e84 = ema84[i]!;
-    const e200 = ema200[i]!;
-    const swingHi = i > 0 ? swingHiRaw[i - 1]! : NaN;
-    const swingLo = i > 0 ? swingLoRaw[i - 1]! : NaN;
-
-    const hClose = htfAt(biasTimes, biasClose, bar.time, biasMs);
-    const hEma21 = htfAt(biasTimes, biasEma21, bar.time, biasMs);
-
-    const rng = Math.max(h - l, EPS);
-    const br = Math.abs(c - o) / rng;
-    const lastThirdBear = c <= l + rng / 3.0;
-    const lastThirdBull = c >= h - rng / 3.0;
-
-    const covHigh = (off: number): [boolean, number, number] => {
-      const idx = i - off;
-      if (idx - legLookback < 0) return [false, 0, 0];
-      const eRng = Math.max(high[idx]! - low[idx]!, EPS);
-      const eBr = Math.abs(close[idx]! - open[idx]!) / eRng;
-      const eUp = (high[idx]! - Math.max(close[idx]!, open[idx]!)) / eRng;
-      const eDn = (Math.min(close[idx]!, open[idx]!) - low[idx]!) / eRng;
-      const eAtr = catr[idx]!;
-      const eR = Number.isFinite(eAtr) && eAtr > 0 ? eRng / eAtr : 0;
-      const eMaster = eR >= 0.8 && eR <= 1.2 && close[idx]! > open[idx]! && (eBr >= 0.8 || eUp >= 0.8 || eDn >= 0.8);
-      const eLong = eR > 1.2;
-      const line = eMaster ? low[idx]! : eLong ? high[idx]! - eAtr : NaN;
-      let mnL = low[idx]!;
-      for (let k = 0; k <= legLookback; k++) {
-        if (low[idx - k]! < mnL) mnL = low[idx - k]!;
-      }
-      const legOk = Number.isFinite(eAtr) && high[idx]! - mnL >= minLegAtr * eAtr;
-      const ok = Number.isFinite(line) && legOk && c < line && lastThirdBear;
-      return [ok, high[idx]!, Math.min(open[idx]!, close[idx]!)];
-    };
-
-    const covLow = (off: number): [boolean, number, number] => {
-      const idx = i - off;
-      if (idx - legLookback < 0) return [false, 0, 0];
-      const eRng = Math.max(high[idx]! - low[idx]!, EPS);
-      const eBr = Math.abs(close[idx]! - open[idx]!) / eRng;
-      const eUp = (high[idx]! - Math.max(close[idx]!, open[idx]!)) / eRng;
-      const eDn = (Math.min(close[idx]!, open[idx]!) - low[idx]!) / eRng;
-      const eAtr = catr[idx]!;
-      const eR = Number.isFinite(eAtr) && eAtr > 0 ? eRng / eAtr : 0;
-      const eMaster = eR >= 0.8 && eR <= 1.2 && close[idx]! < open[idx]! && (eBr >= 0.8 || eUp >= 0.8 || eDn >= 0.8);
-      const eLong = eR > 1.2;
-      const line = eMaster ? high[idx]! : eLong ? low[idx]! + eAtr : NaN;
-      let mxH = high[idx]!;
-      for (let k = 0; k <= legLookback; k++) {
-        if (high[idx - k]! > mxH) mxH = high[idx - k]!;
-      }
-      const legOk = Number.isFinite(eAtr) && mxH - low[idx]! >= minLegAtr * eAtr;
-      const ok = Number.isFinite(line) && legOk && c > line && lastThirdBull;
-      return [ok, low[idx]!, Math.max(open[idx]!, close[idx]!)];
-    };
-
-    const [cH1, xH1, iH1] = covHigh(1);
-    const [cH2, xH2, iH2] = covHigh(2);
-    const [cL1, xL1, iL1] = covLow(1);
-    const [cL2, xL2, iL2] = covLow(2);
-
-    let newH = cH1 || (cH2 && !cH1);
-    let newL = cL1 || (cL2 && !cL1);
-    const hE = cH1 ? xH1 : xH2;
-    const hI = cH1 ? iH1 : iH2;
-    const lE = cL1 ? xL1 : xL2;
-    const lI = cL1 ? iL1 : iL2;
-    if (newH && newL) {
-      if (hE - hI >= lI - lE) newL = false;
-      else newH = false;
-    }
-
-    let outEntry = NaN;
-    let outSl = NaN;
-    let outDir = 0;
-    let outType = 0;
-
-    if (useFreshMode && freshZones.length > 0) {
-      for (let j = freshZones.length - 1; j >= 0; j--) {
-        const z = freshZones[j]!;
-        if (i - z.bar > freshMaxAge) {
-          freshZones.splice(j, 1);
-          continue;
-        }
-        z.away = z.dir === 1 ? Math.max(z.away, h - z.ext) : Math.max(z.away, z.ext - l);
-        if (!z.armed && i - z.bar >= 6 && z.away >= minLaunchAtr * z.atr) {
-          z.armed = true;
-          const bosOk =
-            !needBos ||
-            !Number.isFinite(z.bosRef) ||
-            (z.dir === 1 ? h > z.bosRef || c > z.bosRef : l < z.bosRef || c < z.bosRef);
-          if (bosOk) {
-            outEntry = z.entry;
-            outSl = z.sl;
-            outDir = z.dir;
-            outType = 3;
-          }
-        }
-        if (!z.armed && ((z.dir === 1 && c < z.ext - 0.15 * z.atr) || (z.dir === -1 && c > z.ext + 0.15 * z.atr))) {
-          freshZones.splice(j, 1);
-        } else if (z.armed && ((z.dir === 1 && l <= z.entry) || (z.dir === -1 && h >= z.entry))) {
-          freshZones.splice(j, 1);
-        }
-      }
-    }
-
-    let revH = false;
-    let shH = false;
-    if (newH && Number.isFinite(a) && a > 0) {
-      for (let j = resPx.length - 1; j >= 0; j--) {
-        const px = resPx[j]!;
-        const pa = resAtr[j]!;
-        const pb = resBar[j]!;
-        const band = 0.7 * Math.max(a, pa);
-        const sh = hE > px && hE - px <= 0.55 * pa && c <= px;
-        if ((Math.abs(hE - px) <= band || sh) && i - pb >= 4) {
-          const look = Math.min(300, i - pb);
-          let mnL = l;
-          let mxC = c;
-          for (let k = 1; k <= look; k++) {
-            if (low[i - k]! < mnL) mnL = low[i - k]!;
-            if (close[i - k]! > mxC) mxC = close[i - k]!;
-          }
-          if (px - mnL >= pa && !(mxC > px + 0.2 * pa) && c <= px + 0.15 * pa) {
-            revH = true;
-            shH = sh;
-          }
-          break;
-        }
-      }
-      resPx.push(hE);
-      resAtr.push(a);
-      resBar.push(i);
-      if (resPx.length > 40) {
-        resPx.shift();
-        resAtr.shift();
-        resBar.shift();
-      }
-      if (useFreshMode) {
-        const box = Math.min(Math.max(hE - hI, 0.25 * a), 0.9 * a);
-        freshZones.push({
-          ext: hE,
-          entry: hE - freshEntryPos * box,
-          sl: hE + freshSlAtr * a,
-          atr: a,
-          bosRef: swingLo,
-          dir: -1,
-          bar: i,
-          away: hE - l,
-          armed: false,
-        });
-        if (freshZones.length > 18) freshZones.shift();
-      }
-    }
-
-    let revL = false;
-    let shL = false;
-    if (newL && Number.isFinite(a) && a > 0) {
-      for (let j = supPx.length - 1; j >= 0; j--) {
-        const px = supPx[j]!;
-        const pa = supAtr[j]!;
-        const pb = supBar[j]!;
-        const band = 0.7 * Math.max(a, pa);
-        const sh = lE < px && px - lE <= 0.55 * pa && c >= px;
-        if ((Math.abs(lE - px) <= band || sh) && i - pb >= 4) {
-          const look = Math.min(300, i - pb);
-          let mxH = h;
-          let mnC = c;
-          for (let k = 1; k <= look; k++) {
-            if (high[i - k]! > mxH) mxH = high[i - k]!;
-            if (close[i - k]! < mnC) mnC = close[i - k]!;
-          }
-          if (mxH - px >= pa && !(mnC < px - 0.2 * pa) && c >= px - 0.15 * pa) {
-            revL = true;
-            shL = sh;
-          }
-          break;
-        }
-      }
-      supPx.push(lE);
-      supAtr.push(a);
-      supBar.push(i);
-      if (supPx.length > 40) {
-        supPx.shift();
-        supAtr.shift();
-        supBar.shift();
-      }
-      if (useFreshMode) {
-        const box = Math.min(Math.max(lI - lE, 0.25 * a), 0.9 * a);
-        freshZones.push({
-          ext: lE,
-          entry: lE + freshEntryPos * box,
-          sl: lE - freshSlAtr * a,
-          atr: a,
-          bosRef: swingHi,
-          dir: 1,
-          bar: i,
-          away: h - lE,
-          armed: false,
-        });
-        if (freshZones.length > 18) freshZones.shift();
-      }
-    }
-
-    if (br <= maxRevCoverBr && Number.isFinite(e84) && Number.isFinite(e200) && Number.isFinite(a) && a > 0) {
-      const h1L = !Number.isFinite(hEma21) || hClose >= hEma21 * 0.997;
-      const h1S = !Number.isFinite(hEma21) || hClose <= hEma21 * 1.003;
-      if (revH && h1S && c <= e84 && c <= e200) {
-        const sl = hE + revSlAtr * a;
-        const ftc = Math.max(Math.min(hE - revFtcFrac * Math.max(0, hE - hI), hE - 0.2 * a), hE - 0.65 * a);
-        const slDist = sl - ftc;
-        let best = -Infinity;
-        for (const px of supPx) {
-          if (px < hE && px > best) best = px;
-        }
-        const rm = best > -Infinity ? (hE - best) / Math.max(slDist, EPS) : 99.0;
-        if (ftc > c && slDist > 0 && rm >= minRoomR) {
-          outEntry = ftc;
-          outSl = sl;
-          outDir = -1;
-          outType = shH ? 2 : 1;
-        }
-      }
-      if (revL && h1L && c >= e84 && c >= e200) {
-        const sl = lE - revSlAtr * a;
-        const ftc = Math.min(Math.max(lE + revFtcFrac * Math.max(0, lI - lE), lE + 0.2 * a), lE + 0.65 * a);
-        const slDist = ftc - sl;
-        let best = Infinity;
-        for (const px of resPx) {
-          if (px > lE && px < best) best = px;
-        }
-        const rm = best < Infinity ? (best - lE) / Math.max(slDist, EPS) : 99.0;
-        if (ftc < c && slDist > 0 && rm >= minRoomR) {
-          outEntry = ftc;
-          outSl = sl;
-          outDir = 1;
-          outType = shL ? 2 : 1;
-        }
-      }
-    }
-
-    out[i] = {
-      dir: outDir,
-      entry: outEntry,
-      sl: outSl,
-      type: outType,
-      emaL: Number.isFinite(e84) && Number.isFinite(e200) && c >= e84 && c >= e200,
-      emaS: Number.isFinite(e84) && Number.isFinite(e200) && c <= e84 && c <= e200,
-    };
-  }
-
-  return out;
-}
-
+/** 1:1 port of trex_mtf__ketex_pro_v4.txt (`KETEX`). */
 export function runKetexEngine(
   bars: Bar[],
   tf: Timeframe,
@@ -372,218 +79,566 @@ export function runKetexEngine(
   htfMap?: HtfMap,
 ): EngineResult {
   const n = bars.length;
-  if (!n) {
-    return { signals: [], lastAtr: NaN, lastClose: NaN, lastBias: "FLAT", armed: null, armedSetup: null, armedSetups: [] };
-  }
-
-  const tp1R = 0.64;
-  const tp1Frac = 0.4;
-  const beOffsetR = 0.0;
-  const rr = 2.2;
-  const minSlPct = 0.2; // %
-  const revWaitBars = 14;
-  const freshMaxAge = 90;
-  const cooldownBars = 4;
-
-  const structTf: KlineTf = tf === "4h" ? "4h" : "4h";
-  const revTf: KlineTf = tf === "4h" ? "4h" : "1h";
-  const biasTf: KlineTf = tf === "4h" ? "1d" : "4h";
-
+  const open = bars.map((b) => b.open);
   const high = bars.map((b) => b.high);
   const low = bars.map((b) => b.low);
   const close = bars.map((b) => b.close);
-  const catr = customAtr(high, low, close);
-
-  const structBars = getHtfBars(bars, tf, structTf, htfMap, tf === "1h" ? htfBars : htf2Bars);
-  const revBars = revTf === structTf ? structBars : getHtfBars(bars, tf, revTf, htfMap, tf === "15m" ? htfBars : undefined);
-  const biasBars = biasTf === structTf ? structBars : getHtfBars(bars, tf, biasTf, htfMap, tf === "4h" ? htfBars : undefined);
-
-  const structOut = runKetexCore(structBars, structTf, true, bars, htfMap);
-  const revOut = revTf === structTf ? structOut : runKetexCore(revBars, revTf, false, bars, htfMap);
-
-  const structTimes = structBars.map((b) => b.time);
-  const revTimes = revBars.map((b) => b.time);
-  const biasTimes = biasBars.map((b) => b.time);
-  const biasClose = biasBars.map((b) => b.close);
-  const biasEma21 = ema(biasClose, 21);
 
   const barMs = TF_MS[tf];
-  const structMs = TF_MS[structTf];
-  const revMs = TF_MS[revTf];
-  const biasMs = TF_MS[biasTf];
-  const multStruct = Math.max(1, Math.round(structMs / barMs));
-  const multRev = Math.max(1, Math.round(revMs / barMs));
+  const isLtf = barMs < 3600 * 1000;
+  const is4h = barMs >= 14400 * 1000;
+  const minLegAtr = isLtf ? LTF_MIN_LEG_ATR : HTF_MIN_LEG_ATR;
+  const bandAtr = isLtf ? LTF_BAND_ATR : HTF_BAND_ATR;
+  const slMult = isLtf ? SL_ATR_LTF : SL_ATR_HTF;
+  const minRisk = isLtf ? 0.004 : 0.0032;
 
-  let armEntry = NaN;
-  let armSl = NaN;
-  let armDir = 0;
-  let armType = 0;
-  let armBar = -1;
-  let armExp = 0;
-  let armAtr = NaN;
+  const { htf1, htf2 } = ketexTfs(tf);
+  const h1Ms = TF_MS[htf1];
+  const h2Ms = TF_MS[htf2];
+  const dMs = TF_MS["1d"];
+
+  const h1Bars = getTfBars(bars, htf1, tf === "15m" || tf === "1h" || tf === "4h" ? htfBars : undefined, htfMap);
+  const h2Bars = getTfBars(bars, htf2, tf === "15m" || tf === "1h" ? htf2Bars : undefined, htfMap);
+  const dBars = getTfBars(bars, "1d", undefined, htfMap);
+
+  const h1Times = h1Bars.map((b) => b.time);
+  const h1Closes = h1Bars.map((b) => b.close);
+  const h1Highs = h1Bars.map((b) => b.high);
+  const h1Lows = h1Bars.map((b) => b.low);
+  const h1Emas = ema(h1Closes, 21);
+  const h1Atrs = atr(h1Highs, h1Lows, h1Closes, 14);
+  const h1Rsis = rsi(h1Closes, 14);
+
+  const h2Times = h2Bars.map((b) => b.time);
+  const h2Closes = h2Bars.map((b) => b.close);
+  const h2Emas = ema(h2Closes, 21);
+  const h2Ema55s = ema(h2Closes, 55);
+
+  const dTimes = dBars.map((b) => b.time);
+  const dCloses = dBars.map((b) => b.close);
+  const dEma21s = ema(dCloses, 21);
+  const dEma55s = ema(dCloses, 55);
+
+  const catr = customAtr(high, low, close);
+  const atr14 = atr(high, low, close, 14);
+  const ema21 = ema(close, 21);
+  const ema84 = ema(close, 84);
+  const ema200 = ema(close, 200);
+
+  const resPx: number[] = [];
+  const resAtr: number[] = [];
+  const resBar: number[] = [];
+  const supPx: number[] = [];
+  const supAtr: number[] = [];
+  const supBar: number[] = [];
+
+  let openDir = 0;
+  let openEntry = NaN;
+  let openSl = NaN;
+  let openTp1 = NaN;
+  let openTp2 = NaN;
+  let openTp1Hit = false;
   let lastFill = -9999;
 
-  let posDir = 0;
-  let posEntry = NaN;
-  let posSl = NaN;
-  let posCurSl = NaN;
-  let posTp1 = NaN;
-  let posTp2 = NaN;
-  let posTp1Ok = false;
+  let pendDir = 0;
+  let pendLim = NaN;
+  let pendSl = NaN;
+  let pendTp1 = NaN;
+  let pendTp2 = NaN;
+  let pendAge = 0;
+  let pendBar = -1;
+  let pendAtr = NaN;
 
-  let prevArmEntry = NaN;
-  let prevStructLongOk = false;
-  let prevStructShortOk = false;
-  let lastBias: "LONG" | "SHORT" | "FLAT" = "FLAT";
+  let armFtc = NaN;
+  let armSl = NaN;
+  let armDir = 0;
+  let armAge = 0;
 
   const signals: Signal[] = [];
+  let lastBias: "LONG" | "SHORT" | "FLAT" = "FLAT";
+
+  function cTypAt(idx: number): number {
+    const a = catr[idx]!;
+    if (!Number.isFinite(a) || a <= 0) return 0;
+    const rngE = Math.max(high[idx]! - low[idx]!, 1e-10);
+    const ratio = rngE / a;
+    return ratio < 0.8 ? 0 : ratio <= 1.2 ? 1 : ratio <= 2.5 ? 2 : 3;
+  }
+
+  function coverHighAt(i: number, eOff: number): [boolean, number, number] {
+    const idx = i - eOff;
+    if (idx < 0) return [false, NaN, NaN];
+    const extreme = high[idx]!;
+    const inner = Math.min(open[idx]!, close[idx]!);
+    const a = catr[idx]!;
+    let ok = false;
+    if (Number.isFinite(a) && a > 0) {
+      const rngE = Math.max(high[idx]! - low[idx]!, 1e-10);
+      const brE = Math.abs(close[idx]! - open[idx]!) / rngE;
+      const shE =
+        Math.max(
+          high[idx]! - Math.max(close[idx]!, open[idx]!),
+          Math.min(close[idx]!, open[idx]!) - low[idx]!,
+        ) / rngE;
+      const ct = cTypAt(idx);
+      const master = ct === 1 && close[idx]! > open[idx]! && (brE >= 0.8 || shE >= 0.8);
+      const longish = ct >= 2;
+      const line = master ? low[idx]! : longish ? high[idx]! - a : NaN;
+      if (Number.isFinite(line)) {
+        let origL = low[idx]!;
+        const startK = Math.max(0, i - (eOff + LEG_LOOKBACK));
+        for (let k = idx; k >= startK; k--) {
+          if (low[k]! < origL) origL = low[k]!;
+        }
+        const rngCur = Math.max(high[i]! - low[i]!, 1e-10);
+        if (
+          high[idx]! - origL >= minLegAtr * a &&
+          close[i]! < line &&
+          close[i]! <= low[i]! + rngCur / 3.0
+        ) {
+          ok = true;
+        }
+      }
+    }
+    return [ok, extreme, inner];
+  }
+
+  function coverLowAt(i: number, eOff: number): [boolean, number, number] {
+    const idx = i - eOff;
+    if (idx < 0) return [false, NaN, NaN];
+    const extreme = low[idx]!;
+    const inner = Math.max(open[idx]!, close[idx]!);
+    const a = catr[idx]!;
+    let ok = false;
+    if (Number.isFinite(a) && a > 0) {
+      const rngE = Math.max(high[idx]! - low[idx]!, 1e-10);
+      const brE = Math.abs(close[idx]! - open[idx]!) / rngE;
+      const shE =
+        Math.max(
+          high[idx]! - Math.max(close[idx]!, open[idx]!),
+          Math.min(close[idx]!, open[idx]!) - low[idx]!,
+        ) / rngE;
+      const ct = cTypAt(idx);
+      const master = ct === 1 && close[idx]! < open[idx]! && (brE >= 0.8 || shE >= 0.8);
+      const longish = ct >= 2;
+      const line = master ? high[idx]! : longish ? low[idx]! + a : NaN;
+      if (Number.isFinite(line)) {
+        let origH = high[idx]!;
+        const startK = Math.max(0, i - (eOff + LEG_LOOKBACK));
+        for (let k = idx; k >= startK; k--) {
+          if (high[k]! > origH) origH = high[k]!;
+        }
+        const rngCur = Math.max(high[i]! - low[i]!, 1e-10);
+        if (
+          origH - low[idx]! >= minLegAtr * a &&
+          close[i]! > line &&
+          close[i]! >= high[i]! - rngCur / 3.0
+        ) {
+          ok = true;
+        }
+      }
+    }
+    return [ok, extreme, inner];
+  }
+
+  function lowestLook(i: number, look: number): number {
+    let mn = low[i]!;
+    const start = Math.max(0, i - look);
+    for (let k = i; k >= start; k--) if (low[k]! < mn) mn = low[k]!;
+    return mn;
+  }
+
+  function highestLook(i: number, look: number): number {
+    let mx = high[i]!;
+    const start = Math.max(0, i - look);
+    for (let k = i; k >= start; k--) if (high[k]! > mx) mx = high[k]!;
+    return mx;
+  }
+
+  function highestCloseLook(i: number, look: number): number {
+    let mx = close[i]!;
+    const start = Math.max(0, i - look);
+    for (let k = i; k >= start; k--) if (close[k]! > mx) mx = close[k]!;
+    return mx;
+  }
+
+  function lowestCloseLook(i: number, look: number): number {
+    let mn = close[i]!;
+    const start = Math.max(0, i - look);
+    for (let k = i; k >= start; k--) if (close[k]! < mn) mn = close[k]!;
+    return mn;
+  }
+
+  function roomR(dir: number, ext: number, slDist: number): number {
+    if (slDist <= 0) return 0;
+    if (dir === 1) {
+      let best = 1e20;
+      for (const px of resPx) if (px > ext && px < best) best = px;
+      return best < 1e20 ? (best - ext) / slDist : 99;
+    }
+    let best = -1e20;
+    for (const px of supPx) if (px < ext && px > best) best = px;
+    return best > -1e20 ? (ext - best) / slDist : 99;
+  }
 
   for (let i = 0; i < n; i++) {
-    const bar = bars[i]!;
-    const sIdx = htfAtIndex(structTimes, bar.time + barMs, structMs);
-    const s = sIdx >= 0 ? structOut[sIdx]! : { dir: 0, entry: NaN, sl: NaN, type: 0, emaL: false, emaS: false };
-    const rIdx = htfAtIndex(revTimes, bar.time + barMs, revMs);
-    const r = rIdx >= 0 ? revOut[rIdx]! : { dir: 0, entry: NaN, sl: NaN, type: 0, emaL: false, emaS: false };
+    const o = open[i]!;
+    const h = high[i]!;
+    const l = low[i]!;
+    const c = close[i]!;
+    const rng = Math.max(h - l, 1e-10);
+    const a = catr[i]!;
+    const a14 = atr14[i]!;
+    const e21 = ema21[i]!;
+    const e84 = ema84[i]!;
+    const e200 = ema200[i]!;
 
-    const bClose = htfAt(biasTimes, biasClose, bar.time, biasMs);
-    const bEma21 = htfAt(biasTimes, biasEma21, bar.time, biasMs);
-    const structLongOk = (!Number.isFinite(bEma21) || bClose >= bEma21 * 0.997) && s.emaL;
-    const structShortOk = (!Number.isFinite(bEma21) || bClose <= bEma21 * 1.003) && s.emaS;
-    lastBias = structLongOk ? "LONG" : structShortOk ? "SHORT" : "FLAT";
+    const barCloseTime = bars[i]!.time + barMs;
+    const h1Idx = htfAtIndex(h1Times, barCloseTime, h1Ms);
+    const h2Idx = htfAtIndex(h2Times, barCloseTime, h2Ms);
+    const dIdx = htfAtIndex(dTimes, barCloseTime, dMs);
 
-    const newSignalStruct = s.dir !== 0 && (!Number.isFinite(armEntry) || s.entry !== prevArmEntry);
-    const newSignalRev = r.dir !== 0 && revTf !== structTf && (!Number.isFinite(armEntry) || r.entry !== prevArmEntry);
+    const h1Close = h1Idx >= 0 ? h1Closes[h1Idx]! : NaN;
+    const h1Ema = h1Idx >= 0 ? h1Emas[h1Idx]! : NaN;
+    const h1EmaPrev = h1Idx >= 1 ? h1Emas[h1Idx - 1]! : NaN;
+    const h1Atr = h1Idx >= 0 ? h1Atrs[h1Idx]! : NaN;
+    const h1Rsi = h1Idx >= 0 ? h1Rsis[h1Idx]! : NaN;
 
-    if (newSignalStruct) {
-      armEntry = s.entry;
-      armSl = s.sl;
-      armDir = s.dir;
-      armType = s.type;
-      armBar = i;
-      armAtr = catr[i] ?? NaN;
-      armExp = i + (s.type === 3 ? freshMaxAge : revWaitBars) * multStruct;
-    } else if (newSignalRev) {
-      armEntry = r.entry;
-      armSl = r.sl;
-      armDir = r.dir;
-      armType = r.type;
-      armBar = i;
-      armAtr = catr[i] ?? NaN;
-      armExp = i + revWaitBars * multRev;
+    const h2Close = h2Idx >= 0 ? h2Closes[h2Idx]! : NaN;
+    const h2Ema = h2Idx >= 0 ? h2Emas[h2Idx]! : NaN;
+    const h2EmaPrev = h2Idx >= 1 ? h2Emas[h2Idx - 1]! : NaN;
+    const h2Ema55 = h2Idx >= 0 ? h2Ema55s[h2Idx]! : NaN;
+
+    const dClose = dIdx >= 0 ? dCloses[dIdx]! : NaN;
+    const dEma21 = dIdx >= 0 ? dEma21s[dIdx]! : NaN;
+    const dEma55 = dIdx >= 0 ? dEma55s[dIdx]! : NaN;
+
+    const ready = i > 270 && Number.isFinite(a) && a > 0;
+
+    // 4. Cover anatomy
+    let newH = false;
+    let newL = false;
+    let highExt = NaN;
+    let highIn = NaN;
+    let lowExt = NaN;
+    let lowIn = NaN;
+    if (ready) {
+      const [cH1, xH1, iH1] = coverHighAt(i, 1);
+      const [cH2, xH2, iH2] = coverHighAt(i, 2);
+      const [cL1, xL1, iL1] = coverLowAt(i, 1);
+      const [cL2, xL2, iL2] = coverLowAt(i, 2);
+      newH = cH1 || (cH2 && !cH1);
+      newL = cL1 || (cL2 && !cL1);
+      highExt = cH1 ? xH1 : xH2;
+      highIn = cH1 ? iH1 : iH2;
+      lowExt = cL1 ? xL1 : xL2;
+      lowIn = cL1 ? iL1 : iL2;
+      if (newH && newL) {
+        if (highExt - highIn >= lowIn - lowExt) newL = false;
+        else newH = false;
+      }
     }
 
-    // Active position management
-    if (posDir !== 0) {
-      if (posDir === 1) {
-        if (bar.low <= posCurSl) posDir = 0;
-        else if (bar.high >= posTp2) posDir = 0;
-        else if (!posTp1Ok && bar.high >= posEntry + tp1R * Math.abs(posEntry - posSl)) {
-          posTp1Ok = true;
-          posCurSl = posEntry;
+    // 5. Reversal pivots
+    let isRevH = false;
+    let isRevL = false;
+    let prevH = NaN;
+    let prevL = NaN;
+    if (newH) {
+      for (let idx = resPx.length - 1; idx >= 0; idx--) {
+        const px = resPx[idx]!;
+        const pa = resAtr[idx]!;
+        const pb = resBar[idx]!;
+        if (Math.abs(highExt - px) <= bandAtr * Math.max(a, pa) && i - pb >= 4) {
+          const look = Math.min(300, i - pb);
+          const lowMin = lowestLook(i, look);
+          const closeMax = highestCloseLook(i, look);
+          if (px - lowMin >= MIN_AWAY_ATR * pa && closeMax <= px + 0.2 * pa) {
+            isRevH = true;
+            prevH = px;
+          }
+          break;
         }
+      }
+      resPx.push(highExt);
+      resAtr.push(a);
+      resBar.push(i);
+      if (resPx.length > 40) {
+        resPx.shift();
+        resAtr.shift();
+        resBar.shift();
+      }
+    }
+
+    if (newL) {
+      for (let idx = supPx.length - 1; idx >= 0; idx--) {
+        const px = supPx[idx]!;
+        const pa = supAtr[idx]!;
+        const pb = supBar[idx]!;
+        if (Math.abs(lowExt - px) <= bandAtr * Math.max(a, pa) && i - pb >= 4) {
+          const look = Math.min(300, i - pb);
+          const highMax = highestLook(i, look);
+          const closeMin = lowestCloseLook(i, look);
+          if (highMax - px >= MIN_AWAY_ATR * pa && closeMin >= px - 0.2 * pa) {
+            isRevL = true;
+            prevL = px;
+          }
+          break;
+        }
+      }
+      supPx.push(lowExt);
+      supAtr.push(a);
+      supBar.push(i);
+      if (supPx.length > 40) {
+        supPx.shift();
+        supAtr.shift();
+        supBar.shift();
+      }
+    }
+
+    // 6. Track open position
+    if (openDir === 1) {
+      if (l <= openSl) {
+        openDir = 0;
       } else {
-        if (bar.high >= posCurSl) posDir = 0;
-        else if (bar.low <= posTp2) posDir = 0;
-        else if (!posTp1Ok && bar.low <= posEntry - tp1R * Math.abs(posEntry - posSl)) {
-          posTp1Ok = true;
-          posCurSl = posEntry;
+        if (!openTp1Hit && h >= openTp1) {
+          openTp1Hit = true;
+          openSl = openEntry * (1 + FEE_BE_MULT);
+        }
+        if (h >= openTp2) openDir = 0;
+      }
+    } else if (openDir === -1) {
+      if (h >= openSl) {
+        openDir = 0;
+      } else {
+        if (!openTp1Hit && l <= openTp1) {
+          openTp1Hit = true;
+          openSl = openEntry * (1 - FEE_BE_MULT);
+        }
+        if (l <= openTp2) openDir = 0;
+      }
+    }
+
+    // 7. Pending limit order lifecycle
+    if (pendDir !== 0 && openDir === 0) {
+      pendAge += 1;
+      const cancelTarget = pendTp1; // splitBe = true -> cancel on TP1
+      const tpBefore = pendDir === 1 ? h >= cancelTarget && l > pendLim : l <= cancelTarget && h < pendLim;
+      const slBefore = pendDir === 1 ? l <= pendSl && h < pendLim : h >= pendSl && l > pendLim;
+      if (tpBefore || slBefore) {
+        pendDir = 0;
+      } else {
+        const filled = pendDir === 1 ? l <= pendLim : h >= pendLim;
+        if (filled) {
+          lastFill = i;
+          const fillPx = pendDir === 1 ? Math.min(o, pendLim) : Math.max(o, pendLim);
+          const slDist = pendDir === 1 ? fillPx - pendSl : pendSl - fillPx;
+          const tp1Fill = pendDir === 1 ? fillPx + TP1_R * slDist : fillPx - TP1_R * slDist;
+          const tp2Fill = pendDir === 1 ? fillPx + RR * slDist : fillPx - RR * slDist;
+          const sameBarSl = (pendDir === 1 ? l <= pendSl : h >= pendSl) || slDist <= 0;
+          if (slDist > 0) {
+            signals.push({
+              barIndex: i,
+              barTime: bars[i]!.time,
+              indicator: "KETEX",
+              side: pendDir === 1 ? "long" : "short",
+              entry: fillPx,
+              sl: pendSl,
+              tp: tp2Fill,
+              tp1: tp1Fill,
+              tp1Frac: TP1_WEIGHT,
+              beOffsetR: (fillPx * FEE_BE_MULT) / Math.max(slDist, 1e-10),
+              cancelOnTp: true,
+              rr: RR,
+              atr: Number.isFinite(pendAtr) ? pendAtr : a,
+              reason: `KETEX ${pendDir === 1 ? "long" : "short"} 72% FTC limit fill (1R->BE->2R)`,
+            });
+          }
+          if (!sameBarSl) {
+            openDir = pendDir;
+            openEntry = fillPx;
+            openSl = pendSl;
+            openTp1 = tp1Fill;
+            openTp2 = tp2Fill;
+            openTp1Hit = false;
+          }
+          pendDir = 0;
+        } else if (pendAge >= LIM_WAIT_BARS) {
+          pendDir = 0;
         }
       }
     }
 
-    // Resting Limit Fill Check (strictly checked before SL invalidation)
-    if (Number.isFinite(armEntry) && armDir !== 0) {
-      const freshGate = armType !== 3 || (armDir === 1 ? prevStructLongOk : prevStructShortOk);
-      const tagged = armDir === 1 ? bar.low <= armEntry : bar.high >= armEntry;
-      const slPctOk = Math.abs(armEntry - armSl) / armEntry >= minSlPct / 100.0;
-      if (tagged) {
-        if (posDir === 0 && freshGate && i - lastFill >= cooldownBars && slPctOk) {
-          const fillP = armDir === 1 ? Math.min(bar.open, armEntry) : Math.max(bar.open, armEntry);
-          const slDist = Math.abs(fillP - armSl);
-          const sameBarSl = armDir === 1 ? bar.low <= armSl : bar.high >= armSl;
-          lastFill = i;
-          if (!sameBarSl) {
-            posDir = armDir;
-            posEntry = fillP;
-            posSl = armSl;
-            posCurSl = armSl;
-            posTp1 = armDir === 1 ? fillP + tp1R * slDist : fillP - tp1R * slDist;
-            posTp2 = armDir === 1 ? fillP + rr * slDist : fillP - rr * slDist;
-            posTp1Ok = false;
-            if (i >= WARMUP) {
-              const side: Side = armDir === 1 ? "long" : "short";
-              const tagLbl = armType === 3 ? "FRESH-BOS" : armType === 2 ? "2B-REV" : "REV2";
-              signals.push({
-                barIndex: i,
-                barTime: bar.time,
-                indicator: "KETEX",
-                side,
-                entry: fillP,
-                sl: armSl,
-                tp: posTp2,
-                rr,
-                atr: Number.isFinite(armAtr) ? armAtr : catr[i] ?? 0,
-                reason: `KETEX ${tagLbl} ${side} limit · TP1 +0.64R (40%) -> BE`,
-                tp1: posTp1,
-                tp1Frac,
-                beOffsetR,
-                cancelOnTp: false,
-              });
-            }
+    // 8. MTF alignment & FTC arming
+    const h1L =
+      !Number.isFinite(h1Ema) || !Number.isFinite(h1EmaPrev) || (h1Close >= h1Ema && h1Ema >= h1EmaPrev);
+    const h1S =
+      !Number.isFinite(h1Ema) || !Number.isFinite(h1EmaPrev) || (h1Close <= h1Ema && h1Ema <= h1EmaPrev);
+
+    const useE55 = USE_HTF2_EMA55 && !is4h;
+    const h2L =
+      !USE_DUAL_HTF ||
+      !Number.isFinite(h2Ema) ||
+      !Number.isFinite(h2EmaPrev) ||
+      (h2Close >= h2Ema && h2Ema >= h2EmaPrev && (!useE55 || !Number.isFinite(h2Ema55) || h2Close >= h2Ema55));
+    const h2S =
+      !USE_DUAL_HTF ||
+      !Number.isFinite(h2Ema) ||
+      !Number.isFinite(h2EmaPrev) ||
+      (h2Close <= h2Ema && h2Ema <= h2EmaPrev && (!useE55 || !Number.isFinite(h2Ema55) || h2Close <= h2Ema55));
+
+    const macroL =
+      !isLtf ||
+      !USE_DAILY_ON_LTF ||
+      !Number.isFinite(dEma55) ||
+      !Number.isFinite(dEma21) ||
+      !(dClose < dEma21 && dClose < dEma55);
+    const macroS =
+      !isLtf ||
+      !USE_DAILY_ON_LTF ||
+      !Number.isFinite(dEma55) ||
+      !Number.isFinite(dEma21) ||
+      !(dClose > dEma21 && dClose > dEma55);
+
+    lastBias = h1L && h2L && macroL ? "LONG" : h1S && h2S && macroS ? "SHORT" : "FLAT";
+
+    const htfFloor = isLtf ? HTF_STOP_FLOOR * (Number.isFinite(h1Atr) ? h1Atr : a * 2.0) : 0.0;
+
+    if (isRevH && h1S && h2S && macroS && ready) {
+      const refExt = Math.max(highExt, prevH);
+      const sl = refExt + Math.max(slMult * a, htfFloor);
+      const ftc = Math.min(0.5 * (highExt + highIn), highExt - 0.2 * a);
+      if (roomR(-1, highExt, Math.abs(ftc - sl)) >= MIN_ROOM_MULT && i - lastFill >= COOLDOWN_BARS) {
+        armFtc = ftc;
+        armSl = sl;
+        armDir = -1;
+        armAge = 0;
+      }
+    }
+
+    if (isRevL && h1L && h2L && macroL && ready) {
+      const refExt = Math.min(lowExt, prevL);
+      const sl = refExt - Math.max(slMult * a, htfFloor);
+      const ftc = Math.max(0.5 * (lowExt + lowIn), lowExt + 0.2 * a);
+      if (roomR(1, lowExt, Math.abs(ftc - sl)) >= MIN_ROOM_MULT && i - lastFill >= COOLDOWN_BARS) {
+        armFtc = ftc;
+        armSl = sl;
+        armDir = 1;
+        armAge = 0;
+      }
+    }
+
+    // 9. FTC rejection confirmation -> place explicit limit order
+    if (Number.isFinite(armFtc) && armDir !== 0 && ready) {
+      armAge += 1;
+      const invalidated = armDir === 1 ? l <= armSl : h >= armSl;
+      const tagged = armDir === 1 ? l <= armFtc : h >= armFtc;
+      if (invalidated) {
+        armFtc = NaN;
+        armDir = 0;
+      } else if (tagged) {
+        const regL = !USE_EMA_STACK || (c >= e84 && c >= e200 && e21 >= e84);
+        const regS = !USE_EMA_STACK || (c <= e84 && c <= e200 && e21 <= e84);
+        const barL = c > o && (c - l) / rng >= CLOSE_LOC_MIN;
+        const barS = c < o && (h - c) / rng >= CLOSE_LOC_MIN;
+
+        const deep =
+          armDir === 1
+            ? (armFtc - l) / Math.max(armFtc - armSl, 1e-10)
+            : (h - armFtc) / Math.max(armSl - armFtc, 1e-10);
+        const depthOk = deep >= MIN_DEEP_FTC && deep <= MAX_DEEP_FTC;
+        const atrRatio = a > 0 && Number.isFinite(a14) ? a14 / a : 1.0;
+        const e84Dist = a > 0 && Number.isFinite(e84) ? Math.abs(c - e84) / a : 0.0;
+        const volOk = atrRatio <= MAX_ATR_RATIO && e84Dist <= MAX_E84_DIST;
+        const rsiOkL = !Number.isFinite(h1Rsi) || h1Rsi <= MAX_HTF1_RSI;
+        const rsiOkS = !Number.isFinite(h1Rsi) || h1Rsi >= 100.0 - MAX_HTF1_RSI;
+
+        if (
+          armDir === 1 &&
+          c > armFtc &&
+          regL &&
+          barL &&
+          depthOk &&
+          volOk &&
+          rsiOkL &&
+          openDir === 0 &&
+          pendDir === 0
+        ) {
+          const lim = c - RETRACE_PCT * (c - armFtc);
+          const slDist = lim - armSl;
+          if (slDist / c >= minRisk) {
+            pendDir = 1;
+            pendLim = lim;
+            pendSl = armSl;
+            pendTp1 = lim + TP1_R * slDist;
+            pendTp2 = lim + RR * slDist;
+            pendAge = 0;
+            pendBar = i;
+            pendAtr = a;
+          }
+        } else if (
+          armDir === -1 &&
+          c < armFtc &&
+          regS &&
+          barS &&
+          depthOk &&
+          volOk &&
+          rsiOkS &&
+          openDir === 0 &&
+          pendDir === 0
+        ) {
+          const lim = c + RETRACE_PCT * (armFtc - c);
+          const slDist = armSl - lim;
+          if (slDist / c >= minRisk) {
+            pendDir = -1;
+            pendLim = lim;
+            pendSl = armSl;
+            pendTp1 = lim - TP1_R * slDist;
+            pendTp2 = lim - RR * slDist;
+            pendAge = 0;
+            pendBar = i;
+            pendAtr = a;
           }
         }
-        armEntry = NaN;
+        armFtc = NaN;
         armDir = 0;
-      } else if (i >= armExp) {
-        armEntry = NaN;
+      } else if (armAge >= FTC_WAIT) {
+        armFtc = NaN;
         armDir = 0;
       }
     }
-
-    prevArmEntry = armEntry;
-    prevStructLongOk = structLongOk;
-    prevStructShortOk = structShortOk;
   }
 
-  const last = bars[n - 1]!;
   let armedSetup: ArmedSetup | null = null;
-  if (n - 1 >= WARMUP && posDir === 0 && Number.isFinite(armEntry) && armDir !== 0 && armBar >= 0) {
-    const slPctOk = Math.abs(armEntry - armSl) / armEntry >= minSlPct / 100.0;
-    const freshGate = armType !== 3 || (armDir === 1 ? lastBias === "LONG" : lastBias === "SHORT");
-    if (slPctOk && freshGate && n - 1 - lastFill >= cooldownBars) {
-      const slDist = Math.abs(armEntry - armSl);
-      const side: Side = armDir === 1 ? "long" : "short";
-      const tp1 = side === "long" ? armEntry + tp1R * slDist : armEntry - tp1R * slDist;
-      const tp2 = side === "long" ? armEntry + rr * slDist : armEntry - rr * slDist;
-      const tagLbl = armType === 3 ? "FRESH-BOS" : armType === 2 ? "2B-REV" : "REV2";
-      armedSetup = {
-        indicator: "KETEX",
-        side,
-        entry: armEntry,
-        sl: armSl,
-        tp: tp2,
-        rr,
-        atr: Number.isFinite(armAtr) ? armAtr : catr[n - 1] ?? 0,
-        armAge: Math.max(0, n - 1 - armBar),
-        ftcWait: Math.max(1, armExp - armBar),
-        armedBarIndex: armBar,
-        armedBarTime: bars[armBar]!.time,
-        reason: `KETEX ${tagLbl} ${side} limit · TP1 +0.64R (40%) -> BE`,
-        tp1,
-        tp1Frac,
-        beOffsetR,
-        cancelOnTp: false,
-      };
-    }
+  if (pendDir !== 0 && openDir === 0 && pendBar >= 0 && n > 0) {
+    const slDist = Math.abs(pendLim - pendSl);
+    armedSetup = {
+      indicator: "KETEX",
+      side: pendDir === 1 ? "long" : "short",
+      entry: pendLim,
+      sl: pendSl,
+      tp: pendTp2,
+      tp1: pendTp1,
+      tp1Frac: TP1_WEIGHT,
+      beOffsetR: (pendLim * FEE_BE_MULT) / Math.max(slDist, 1e-10),
+      cancelOnTp: true,
+      rr: RR,
+      atr: Number.isFinite(pendAtr) ? pendAtr : 0,
+      armAge: pendAge,
+      ftcWait: LIM_WAIT_BARS,
+      armedBarIndex: pendBar,
+      armedBarTime: bars[pendBar]!.time,
+      reason: `KETEX ${pendDir === 1 ? "long" : "short"} 72% FTC limit (1R->BE->2R)`,
+    };
   }
 
+  const last = n - 1;
   return {
     signals,
-    lastAtr: catr[n - 1] ?? NaN,
-    lastClose: last.close,
+    lastAtr: last >= 0 && Number.isFinite(catr[last]) ? catr[last]! : 0,
+    lastClose: last >= 0 ? close[last]! : 0,
     lastBias,
     armed: armedSetup ? (armedSetup.side === "long" ? "LONG" : "SHORT") : null,
     armedSetup,
-    armedSetups: armedSetup ? [armedSetup] : [],
   };
 }

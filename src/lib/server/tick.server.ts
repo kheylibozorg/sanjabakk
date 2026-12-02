@@ -2,7 +2,7 @@ import { fetchKlinesCached } from "@/lib/market/klines";
 import { asterCooldownRemainingMs, isAsterWeightNearLimit } from "@/lib/market/aster-rate";
 import { FALLBACK_UNIVERSE, fetchUniverse, fetchVenueUniverse, filterByMinCap, minCapUsd, looksLikeFallbackUniverse } from "@/lib/market/universe";
 import { fetchVenueLastPrice } from "@/lib/market/venues";
-import { onlyClosedBars, runIndicator, scanArmedClosed, type ArmedSetup } from "@/lib/engine/run";
+import { onlyClosedBars, resampleClosed, runIndicator, scanArmedClosed, type ArmedSetup } from "@/lib/engine/run";
 import {
   parseEngineGates,
   parseMarginMode,
@@ -166,7 +166,8 @@ import { notifySignalsTelegram } from "./telegram.server";
 import type { TelegramSignal } from "@/lib/telegram";
 
 const SCAN_BARS = 800;
-const HTF_SCAN_BARS = 320;
+const RESAMPLE_5M_BARS = 1500;
+const HTF_SCAN_BARS = 500;
 const MIN_BARS = WARMUP + 12;
 const SCAN_CONCURRENCY = 4;
 const MAX_BATCH = 250;
@@ -194,13 +195,10 @@ function toEpochMs(raw: unknown): number {
  */
 function isFixedBarLimitEngine(indicator: string): boolean {
   return (
-    indicator === "TREX1" ||
-    indicator === "TREX12" ||
     indicator === "APEX1" ||
     indicator === "APEX15" ||
     indicator === "APEX2" ||
-    indicator === "KETEX" ||
-    indicator === "SHETEX"
+    indicator === "KETEX"
   );
 }
 
@@ -210,29 +208,69 @@ function hasRequiredHtfBars(
   barsMap: Map<string, ReturnType<typeof onlyClosedBars>>,
   symbol: string,
 ): boolean {
-  if (indicator === "HALC") return true;
-  if (indicator === "HORI") {
-    return (
-      (barsMap.get(`${symbol}|${HTF_OF[tf]}`)?.length ?? 0) > 20 &&
-      (barsMap.get(`${symbol}|4h`)?.length ?? 0) > 10
-    );
-  }
-  if (indicator === "HAEG" || indicator === "HVES") {
-    const hasHtf = (barsMap.get(`${symbol}|${HTF_OF[tf]}`)?.length ?? 0) > 20;
-    if (!hasHtf) return false;
-    if (tf === "5m" || tf === "15m") {
-      return (barsMap.get(`${symbol}|${HTF2_OF[tf]}`)?.length ?? 0) > 10;
+  if (indicator === "TREX_FRACTAL") {
+    if (tf === "5m") {
+      return (barsMap.get(`${symbol}|5m`)?.length ?? 0) >= 240 && (barsMap.get(`${symbol}|4h`)?.length ?? 0) > 20;
     }
-    return true;
+    if (tf === "15m") {
+      return (
+        (barsMap.get(`${symbol}|1h`)?.length ?? 0) > 20 &&
+        (barsMap.get(`${symbol}|4h`)?.length ?? 0) > 20 &&
+        (barsMap.get(`${symbol}|1d`)?.length ?? 0) > 20
+      );
+    }
+    if (tf === "1h") {
+      return (barsMap.get(`${symbol}|4h`)?.length ?? 0) > 20 && (barsMap.get(`${symbol}|1d`)?.length ?? 0) > 60;
+    }
+    return (barsMap.get(`${symbol}|1d`)?.length ?? 0) > 20 && (barsMap.get(`${symbol}|1w`)?.length ?? 0) > 10;
+  }
+  if (indicator === "KETEX") {
+    if (tf === "5m") {
+      return (barsMap.get(`${symbol}|5m`)?.length ?? 0) >= 240 && (barsMap.get(`${symbol}|1d`)?.length ?? 0) > 20;
+    }
+    if (tf === "15m") {
+      return (
+        (barsMap.get(`${symbol}|1h`)?.length ?? 0) > 20 &&
+        (barsMap.get(`${symbol}|4h`)?.length ?? 0) > 20 &&
+        (barsMap.get(`${symbol}|1d`)?.length ?? 0) > 20
+      );
+    }
+    if (tf === "1h") {
+      return (barsMap.get(`${symbol}|4h`)?.length ?? 0) > 20 && (barsMap.get(`${symbol}|1d`)?.length ?? 0) > 20;
+    }
+    return (barsMap.get(`${symbol}|1d`)?.length ?? 0) > 60;
+  }
+  if (indicator === "RANGE2") {
+    return (barsMap.get(`${symbol}|${HTF_OF[tf]}`)?.length ?? 0) > 20;
   }
   return true;
 }
 
-function buildHtfMapFromGetter(symbol: string, getter: (sym: string, ktf: KlineTf) => Bar[]): HtfMap {
+function buildHtfMapFromGetter(
+  symbol: string,
+  getter: (sym: string, ktf: KlineTf) => Bar[],
+  nowMs = Date.now(),
+): HtfMap {
   const map: HtfMap = {};
   for (const ktf of ["5m", "15m", "1h", "4h", "1d", "1w"] as KlineTf[]) {
     const arr = getter(symbol, ktf);
     if (arr.length > 0) map[ktf] = arr;
+  }
+  const m5 = map["5m"];
+  if (m5 && m5.length > 0) {
+    for (const rtf of ["20m", "30m", "80m", "2h"] as const) {
+      const explicit = getter(symbol, rtf);
+      const resampled = explicit.length > 0 ? explicit : resampleClosed(m5, rtf, nowMs);
+      if (resampled.length > 0) map[rtf] = resampled;
+    }
+  }
+  const d1 = map["1d"];
+  if (d1 && d1.length > 0) {
+    for (const rtf of ["3d", "4d"] as const) {
+      const explicit = getter(symbol, rtf);
+      const resampled = explicit.length > 0 ? explicit : resampleClosed(d1, rtf, nowMs);
+      if (resampled.length > 0) map[rtf] = resampled;
+    }
   }
   return map;
 }
@@ -1481,9 +1519,6 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       const tp1Px = Number(pos.tp1);
       const origQty = Number(pos.orig_qty) || curQty;
       const partialQty = Math.min(curQty, origQty * tp1Frac);
-      const remQty = Math.max(0, curQty - partialQty);
-      const partialOpenFee = curOpenFee * tp1Frac;
-      const remOpenFee = Math.max(0, curOpenFee - partialOpenFee);
       const newSl = walked.sl;
 
       if (livePos && live && adapter) {
@@ -1495,30 +1530,50 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
           ).catch(() => ({ ok: false as const, message: "partial close threw" }));
           if (pc.ok) {
             const execPx = pc.fillPrice && pc.fillPrice > 0 ? pc.fillPrice : tp1Px;
-            const execQty = pc.filledQty && pc.filledQty > 0 ? pc.filledQty : partialQty;
+            const execQty = pc.filledQty && pc.filledQty > 0 ? Math.min(curQty, pc.filledQty) : partialQty;
+            const actualFrac = Math.min(1, execQty / Math.max(1e-12, curQty));
+            const partialOpenFee = curOpenFee * actualFrac;
+            const remQty = Math.max(0, curQty - execQty);
+            const remOpenFee = Math.max(0, curOpenFee - partialOpenFee);
             const closeFee = (Math.abs(execPx * execQty) * FEE_BPS) / 10_000;
             const gross = side === "long" ? (execPx - entry) * execQty : (entry - execPx) * execQty;
             const realPnl = gross - Math.abs(partialOpenFee) - closeFee;
             const realFees = Math.abs(partialOpenFee) + closeFee;
-            await adapter
-              .updateStop(acc, { symbol: vs, side, sl: newSl, tp: tpNow, qty: remQty })
-              .catch(() => undefined);
-            await markPositionTp1Hit(pos.id, {
-              remQty,
-              remOpenFee,
-              newSl,
-              realizedPnl: realPnl,
-              realizedFees: realFees,
-            }).catch(() => undefined);
-            const target = liveAuditTargets.find((t) => t.pos.id === pos.id);
-            if (target) {
-              target.sl = newSl;
-              target.qty = remQty;
+            if (remQty <= 1e-12) {
+              const riskUsd = Number(pos.risk_usd) || curQty * Math.abs(entry - origPx);
+              const totalPnl = realPnl + (pos.tp1_hit ? Number(pos.realized_tp1_pnl || 0) : 0);
+              const totalFees = realFees + (pos.tp1_hit ? Number(pos.realized_tp1_fees || 0) : 0);
+              const pnlR = netPnlR(totalPnl, riskUsd, 0);
+              await closePosition(pos.id, execPx, "tp", totalPnl, pnlR, {
+                holdMs: Math.max(0, Date.now() - openedMs),
+                beMoved: Boolean(pos.be_moved),
+                feesUsd: totalFees,
+              }).catch(() => undefined);
+              closed += 1;
+            } else {
+              await adapter
+                .updateStop(acc, { symbol: vs, side, sl: newSl, tp: tpNow, qty: remQty })
+                .catch(() => undefined);
+              await markPositionTp1Hit(pos.id, {
+                remQty,
+                remOpenFee,
+                newSl,
+                realizedPnl: realPnl,
+                realizedFees: realFees,
+              }).catch(() => undefined);
+              const target = liveAuditTargets.find((t) => t.pos.id === pos.id);
+              if (target) {
+                target.sl = newSl;
+                target.qty = remQty;
+              }
             }
             liveClosedInLoop += 1;
           }
         }
       } else {
+        const remQty = Math.max(0, curQty - partialQty);
+        const partialOpenFee = curOpenFee * Math.min(1, partialQty / Math.max(1e-12, curQty));
+        const remOpenFee = Math.max(0, curOpenFee - partialOpenFee);
         const closeFee = (Math.abs(tp1Px * partialQty) * PAPER_MAKER_BPS) / 10_000;
         const gross = side === "long" ? (tp1Px - entry) * partialQty : (entry - tp1Px) * partialQty;
         tp1NowPnl = gross - Math.abs(partialOpenFee) - closeFee;
@@ -2059,6 +2114,9 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
     hasDueTfs: preScanHasDueTfs,
   });
 
+  const needsDeep5m =
+    pendingOrders.some((o) => o.indicator === "TREX_FRACTAL" || o.indicator === "KETEX") ||
+    watchOrders.some((o) => o.indicator === "TREX_FRACTAL" || o.indicator === "KETEX");
   const { pendingKeys, watchKeys } = splitQueueKlineKeys({ pendingOrders, watchOrders });
   const pendingBarsMap = new Map<string, ReturnType<typeof onlyClosedBars>>();
   if (pendingKeys.length && Date.now() < preScanDeadline) {
@@ -2066,7 +2124,12 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       const tMs = remainingTimeoutMs({ now: Date.now(), deadline: preScanDeadline, maxMs: 2500, minGuardMs: 80 });
       if (tMs < 250) return;
       const [sym, rawTf] = key.split("|") as [string, KlineTf];
-      const limit = rawTf === "1d" || rawTf === "1w" ? HTF_SCAN_BARS : SCAN_BARS;
+      const limit =
+        rawTf === "1d" || rawTf === "1w"
+          ? HTF_SCAN_BARS
+          : rawTf === "5m" && needsDeep5m
+            ? RESAMPLE_5M_BARS
+            : SCAN_BARS;
       try {
         const bars = await withTimeout(fetchKlinesCached(sym, rawTf, limit, venue), tMs);
         pendingBarsMap.set(key, onlyClosedBars(bars, rawTf));
@@ -2080,7 +2143,12 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       const tMs = remainingTimeoutMs({ now: Date.now(), deadline: preScanDeadline, maxMs: 2500, minGuardMs: 80 });
       if (tMs < 250) return;
       const [sym, rawTf] = key.split("|") as [string, KlineTf];
-      const limit = rawTf === "1d" || rawTf === "1w" ? HTF_SCAN_BARS : SCAN_BARS;
+      const limit =
+        rawTf === "1d" || rawTf === "1w"
+          ? HTF_SCAN_BARS
+          : rawTf === "5m" && needsDeep5m
+            ? RESAMPLE_5M_BARS
+            : SCAN_BARS;
       try {
         const bars = await withTimeout(fetchKlinesCached(sym, rawTf, limit, venue), tMs);
         pendingBarsMap.set(key, onlyClosedBars(bars, rawTf));
@@ -2213,6 +2281,10 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
               continue;
             }
             const rebasedTp1 = rebaseOptionalPrice(o.tp1, Number(o.entry), liveEntry);
+            const rebasedBeOffsetR =
+              o.indicator === "KETEX" && o.be_offset_r != null
+                ? (liveEntry * 0.0008) / Math.max(Math.abs(liveEntry - rebased.sl), 1e-10)
+                : o.be_offset_r ?? null;
             const { id: posId } = await insertLivePositionGuaranteed(
               {
                 mode: "live",
@@ -2240,7 +2312,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
                 tp1: rebasedTp1,
                 tp1Frac: o.tp1_frac ?? null,
                 beAtR: o.be_at_r ?? null,
-                beOffsetR: o.be_offset_r ?? null,
+                beOffsetR: rebasedBeOffsetR,
                 maxHoldBars: o.max_hold_bars ?? null,
               },
               stillOpen,
@@ -2342,7 +2414,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
         const bars5m = pendingBarsMap.get(`${o.symbol}|5m`) ?? [];
         const htfBars = pendingBarsMap.get(`${o.symbol}|${HTF_OF[tf]}`) ?? [];
         const htf2Bars = pendingBarsMap.get(`${o.symbol}|${HTF2_OF[tf]}`) ?? [];
-        const htfMap = buildHtfMapFromGetter(o.symbol, (s, ktf) => pendingBarsMap.get(`${s}|${ktf}`) ?? []);
+        const htfMap = buildHtfMapFromGetter(o.symbol, (s, ktf) => pendingBarsMap.get(`${s}|${ktf}`) ?? [], nowMs);
         let currentArmed: ArmedSetup | null | undefined = undefined;
         if (
           !isFixedBarLimitEngine(o.indicator) &&
@@ -2707,7 +2779,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       const bars5m = pendingBarsMap.get(`${w.symbol}|5m`) ?? [];
       const htfBars = pendingBarsMap.get(`${w.symbol}|${HTF_OF[tf]}`) ?? [];
       const htf2Bars = pendingBarsMap.get(`${w.symbol}|${HTF2_OF[tf]}`) ?? [];
-      const htfMap = buildHtfMapFromGetter(w.symbol, (s, ktf) => pendingBarsMap.get(`${s}|${ktf}`) ?? []);
+      const htfMap = buildHtfMapFromGetter(w.symbol, (s, ktf) => pendingBarsMap.get(`${s}|${ktf}`) ?? [], nowMs);
       let currentArmed: ArmedSetup | null | undefined = undefined;
       if (
         !isFixedBarLimitEngine(w.indicator) &&
@@ -2767,7 +2839,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
           currentArmed.side === side &&
           currentArmed.armedBarTime > Number(w.armed_bar_time)
         ) {
-          // HALC watch refreshes straight into survivingWatch for current bar
+          // replace_every_bar watch refreshes straight into survivingWatch for current bar
         } else {
           await cancelLimitOrder(w.id, evalRes.cancelReason);
           continue;
@@ -2947,6 +3019,10 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       const fillRisk = fillQty * Math.abs(fillPx - fillSl);
       const fillBarTime = cand.lastClosedBarTime || cand.armedBarTime || nowMs;
       const rebasedTp1 = rebaseOptionalPrice(cand.tp1, cand.entry, fillPx);
+      const rebasedBeOffsetR =
+        cand.indicator === "KETEX" && cand.beOffsetR != null
+          ? (fillPx * 0.0008) / Math.max(Math.abs(fillPx - fillSl), 1e-10)
+          : cand.beOffsetR ?? null;
       const { id: posId } = await insertLivePositionGuaranteed(
         {
           mode: "live",
@@ -2976,7 +3052,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
           tp1: rebasedTp1,
           tp1Frac: cand.tp1Frac ?? null,
           beAtR: cand.beAtR ?? null,
-          beOffsetR: cand.beOffsetR ?? null,
+          beOffsetR: rebasedBeOffsetR,
           maxHoldBars: cand.maxHoldBars ?? null,
         },
         stillOpen,
@@ -3401,10 +3477,24 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
     try {
     const tfsHere = planned.get(asset.symbol) ?? tfs;
     const need = new Set<KlineTf>(tfsHere);
+    let needDeep5m = false;
     for (const tf of tfsHere) {
       need.add(HTF_OF[tf]);
       need.add(HTF2_OF[tf]);
-      if (tf === "5m" || tf === "15m") { need.add("4h"); if (scanNames(tf, engineGates).includes("KETEX")) need.add("1d"); }
+      const activeNames = scanNames(tf, engineGates);
+      if (tf === "5m") {
+        if (activeNames.includes("TREX_FRACTAL")) {
+          need.add("4h");
+          needDeep5m = true;
+        }
+        if (activeNames.includes("KETEX")) {
+          need.add("1d");
+          needDeep5m = true;
+        }
+      }
+      if (tf === "15m" && (activeNames.includes("TREX_FRACTAL") || activeNames.includes("KETEX"))) {
+        need.add("1d");
+      }
       if (tf === "4h") need.add("1w");
     }
     const loaded = new Map<KlineTf, Awaited<ReturnType<typeof fetchKlinesCached>>>();
@@ -3413,7 +3503,12 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
         loaded.set(tf, []);
         return;
       }
-      const limit = tf === "1d" || tf === "1w" ? HTF_SCAN_BARS : SCAN_BARS;
+      const limit =
+        tf === "1d" || tf === "1w"
+          ? HTF_SCAN_BARS
+          : tf === "5m" && needDeep5m
+            ? RESAMPLE_5M_BARS
+            : SCAN_BARS;
       for (let attempt = 0; attempt < 2; attempt++) {
         const nowReq = Date.now();
         if (attempt > 0 && nowReq > deadline - 900) break;
@@ -3438,7 +3533,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
     for (const [ktf, raw] of loaded.entries()) {
       closedByTf.set(ktf, onlyClosedBars(raw, ktf));
     }
-    const htfMapAsset = buildHtfMapFromGetter(asset.symbol, (_s, ktf) => closedByTf.get(ktf) ?? []);
+    const htfMapAsset = buildHtfMapFromGetter(asset.symbol, (_s, ktf) => closedByTf.get(ktf) ?? [], nowMs);
     let any = false;
     const scannedTf = new Set<Timeframe>();
     for (const tf of tfsHere) {

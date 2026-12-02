@@ -290,8 +290,7 @@ export type PathHit = {
 
 /**
  * Walk every bar after the fill (oldest first). First touch of SL/TP (or liquidation) wins.
- * Supports engine-native TP1 scaling + BE (HALC/KETEX), adaptive BE offset (SHETEX +0.05R),
- * and time-based max hold exit (HAEG/HALC/HORI/HVES/SHETEX).
+ * Supports engine-native TP1 scaling + BE (KETEX) and trailing BE trigger (TREX_FRACTAL).
  */
 export function walkPath(opts: {
   side: Side;

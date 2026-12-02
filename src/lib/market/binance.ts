@@ -2,7 +2,7 @@ import type { Bar, KlineTf, Timeframe } from "@/lib/engine/types";
 
 const HOSTS = ["https://fapi.asterdex.com"];
 
-const TF_MAP: Record<KlineTf, string> = {
+const TF_MAP: Partial<Record<KlineTf, string>> = {
   "5m": "5m",
   "15m": "15m",
   "1h": "1h",
@@ -61,7 +61,7 @@ export async function fetchKlines(
   limit = 500,
   endTime?: number,
 ): Promise<Bar[]> {
-  const interval = TF_MAP[tf];
+  const interval = TF_MAP[tf] ?? tf;
   const q = new URLSearchParams({
     symbol,
     interval,
